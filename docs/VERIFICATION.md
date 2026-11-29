@@ -1500,7 +1500,7 @@ In the full suite (`cargo test --locked`) the total is 161 passed, 0 failed, aga
 
 The theorems issue #51 names, each by its test: `safe_either_lag`, `reorg_holds_until_headers`, `run_safe`, `run_exact`, `state_bound` and `lesser_cost_bound` are each a test of the same name. None is left without one.
 
-`registerAncestor` (section 6) is no new item of the crate: it is the tracker's own proof step on a new state, `State::new(txid)` stepped with `Evidence::Proof(path)`. `registerAncestor_is_onProof` pins that: the word is `mined` at the path's height with the path and the header it was checked against as its evidence, not suspect and with no re-ask, exactly when the path's leaf is the txid and the headers carry its root at its height; otherwise the step is an error and the word stays `unknown` with no evidence. The crate's check also asks the headers' tip at or above the height, which the Lean's `onProof` does not; every header the test draws is at or below the tip, where the two agree.
+`registerAncestor` (section 6) is no new item of the crate: it is the tracker's own proof step on a new state, `State::measured(bytes)` stepped with `Evidence::Proof(Proof::new(bytes, path))`, since the host holds the ancestor's bytes (they came in the BEEF). The test builds the ancestor from its txid with a proof on a stated length, the road of a host with no bytes, whose answer at an unmeasured state's door is the same header check. `registerAncestor_is_onProof` pins that: the word is `mined` at the path's height with the path and the header it was checked against as its evidence, not suspect and with no re-ask, exactly when the path's leaf is the txid and the headers carry its root at its height; otherwise the step is an error and the word stays `unknown` with no evidence. The crate's check also asks the headers' tip at or above the height, which the Lean's `onProof` does not; every header the test draws is at or below the tip, where the two agree.
 
 What changed since the plan wrote appendix C, mirrored as the Lean states it now:
 
@@ -1512,6 +1512,10 @@ What changed since the plan wrote appendix C, mirrored as the Lean states it now
 - The Lean's guards name a word `handed` that the crate has no word for; the mirrors read the crate's words. The Lean compares a snapshot's tip hash with `==`; the crate compares it in either case; the draw's hashes are in lower case, where the two agree.
 
 Not mirrored here: `Host.lean`'s hosts over a journal (`host_is_run`, `two_hosts`, `reachC_holds`, `no_silent_drop`, `reachC_safe` and the rest of its `Reach` and `ReachC` statements), the recheck after a gap, the impossibility of section 8 and the load of a page read: they quantify over the host's journals and page reads, which are the host's, and the crate holds no journal. `fold_coversK` from a snapshot other than the least is not drawn. The pair of `Snapshot.least` over a run, which the Lean leaves owed, is not a theorem and has no test.
+
+## The `compile_fail` doc tests and their error codes
+
+[SRC] Nine doc tests name an error code: `compile_fail,E0004` on `CheckError` (`src/evidence.rs`), on `Word`, `HostAction` and `Reask` (`src/state.rs`), and on `HintStatus` and `VerdictError` (`src/hints.rs`); `compile_fail,E0451` on `CheckedProof` (`src/evidence.rs`); `compile_fail,E0639` on `Params` (`src/state.rs`) and `Verdict` (`src/hints.rs`). On the stable toolchain such a block passes for any compile error, and its code is checked on nightly alone (the rustdoc book, "Error numbers for compile-fail doctests", among its unstable features), so each block pins that the code does not compile, and the reason it names is checked by reading it.
 
 ## The length rule as properties and goldens (GHSA-jjhc-7hvh-c3hm, BRC-237, 2026-11-28)
 
