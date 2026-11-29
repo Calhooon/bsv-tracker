@@ -809,9 +809,9 @@ impl State {
     }
     /// The compact byte form (bsv-stack-lean #92), version 2: a version byte,
     /// the txid, the word, the evidence, the suspect mark, the hints, the last
-    /// hint time, the re-ask, the instances of [`State::handed_to`], two
-    /// fields this release holds empty (the record of a conflict's
-    /// competitors and the word held when it began), and the measured length
+    /// hint time, the re-ask, the instances of [`State::handed_to`], the
+    /// record of a conflict ([`State::rivals`]), the word held when it began
+    /// ([`State::prior`]), and the measured length
     /// ([`State::tx_len`]). The layout is in the source of `src/compact.rs`; the
     /// version byte changes when the layout does, so a later release tells an
     /// earlier layout from its own rather than misreading it.
@@ -845,6 +845,14 @@ impl State {
     /// as it does any suspect word; a host holding the state alone feeds
     /// [`Evidence::Recheck`] before it serves the inclusion.
     ///
+    /// The record of a conflict and the prior word return exactly: a
+    /// competitor's checked proof comes back as its record, held together
+    /// but not checked against any headers, and its competitor is not marked
+    /// suspect. A host under [`Params::recheck_conflicted`] that wants the
+    /// record read against today's headers feeds [`Evidence::Recheck`]. A
+    /// version 1 row restores with an empty record and no prior word, which
+    /// never leaves `conflicted` by a recheck.
+    ///
     /// The measured length returns as it was written: a version 2 row
     /// restores [`State::tx_len`], and a version 1 row restores unmeasured.
     /// A `mined` row of version 1 was written before the crate measured a
@@ -865,7 +873,10 @@ impl State {
     /// `mined` word with no stored proof among them), and
     /// [`CompactError::Evidence`] for a stored proof that does not hold
     /// together, or that stands beside a measured length of 64 bytes
-    /// ([`CheckError::AmbiguousLength`]).
+    /// ([`CheckError::AmbiguousLength`]); and for a competitor on the record
+    /// that is the tracked transaction or whose proof is another's
+    /// ([`CheckError::TxidMismatch`]), that holds a length of 64, or whose
+    /// stored proof does not hold together.
     pub fn from_compact(bytes: &[u8]) -> Result<Self, CompactError> {
         let parts = crate::compact::decode(bytes)?;
         let evidence = parts.evidence.map(Arc::new);
