@@ -129,6 +129,112 @@ Since 0.7.0 it moves `built` to `announced`, as an acceptance does: someone
 announced the transaction, and the same hint gives the same word whether or
 not this host did. It writes no chain word.
 
+## The hand-over and the door
+
+A post that leaves the host and is never answered was invisible before the
+tenth word. The host now says it: `HostAction::HandOver { instance, at }`,
+fed and stored before the bytes leave, writes `Word::Handed` from `unknown`,
+`built` or `handed`, with the instance on `State::handed_to()` (its time
+renewed in its place when it is handed again). `HostAction::Discharge {
+instance }` says that instance answered and keeps nothing: it leaves the
+list, and the word returns to `built` when the list is empty. A tick one age
+threshold after the oldest hand-over asks `Reask::Reannounce`: post the
+bytes again to each instance on the list, never a proof request; the next
+hand-over clears it. An acceptance or a courier's mempool presence raises
+`handed` to `announced`, a sighting to `seen`, and either empties the list;
+no hint lowers it, and `HostAction::Abandon` is refused once the bytes were
+handed. `HostAction::EndHold` is a received payment's
+act: it ends the hold on `unknown`, `built` or `handed` as `abandoned`. The
+crate cannot see where a transaction came from, so a host never feeds it
+for a transaction of its own. A host stores the list by `HandedTo`'s serde
+form, `{"instance":"arcade","at":1700000000}`.
+
+A checked competitor's proof writes `conflicted`, puts the competitor on the
+record of the conflict (`State::rivals()`, with its proof and its own
+length) and keeps the word held when the conflict began (`State::prior()`);
+a node's `conflicted` verdict puts its competitors on the record with no
+proof. With `Params::recheck_conflicted` off, the default, `conflicted` is a
+latch: it leaves only by the transaction's own checked proof or a node's
+`rejected`. With it on (`Params::new(..).with_recheck_conflicted(true)`), a
+reorg at or below a standing competitor's height, an invalidation of the
+header one was checked against, a tip or a resolved split once a fork or a
+split marked the word, and an executed `Evidence::Recheck` read the host's
+header at each standing competitor's height; when every competitor's root is gone the word returns to the prior
+word (`seen` as `announced`) with `Reask::CompetitorGone`, which asks the
+host to fetch the transaction's proof and the named competitors' again. A
+competitor a node named has no root to lose and never leaves this way. A
+host turns the door on only when its own rules lock back a coin it released
+while the payment read `conflicted`.
+
+```rust
+use std::collections::BTreeMap;
+use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
+use bsv_tracker::{Evidence, HandedTo, Header, HeaderError, Headers, Height, Hint, HintStatus};
+use bsv_tracker::{HostAction, Input, Params, Proof, Reask, State, Word};
+
+// The host's own verified headers, by height.
+struct Verified(BTreeMap<Height, Header>);
+impl Headers for Verified {
+    fn header_at(&self, height: Height) -> Result<Option<Header>, HeaderError> {
+        Ok(self.0.get(&height).cloned())
+    }
+    fn tip_height(&self) -> Result<Height, HeaderError> {
+        Ok(self.0.keys().next_back().copied().unwrap_or(0))
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let latch = Params::new(60, 1);
+    let door = Params::new(60, 1).with_recheck_conflicted(true);
+    let mut headers = Verified(BTreeMap::new());
+    let hand = |instance: &str, at| Input::Host(HostAction::HandOver { instance: instance.into(), at });
+
+    // The payment is built, then handed to two instances before each post leaves.
+    let mut payment = State::measured(&[0x5a_u8; 191]);
+    payment.step(&latch, &headers, Input::Host(HostAction::Build))?;
+    payment.step(&latch, &headers, hand("arcade", 1_000))?;
+    payment.step(&latch, &headers, hand("taal", 1_005))?;
+    assert_eq!(payment.word(), &Word::Handed);
+
+    // One answered and keeps nothing; the other never answers.
+    let taal = Input::Host(HostAction::Discharge { instance: "taal".into() });
+    payment.step(&latch, &headers, taal)?;
+    assert_eq!(payment.handed_to(), [HandedTo::new("arcade", 1_000)]);
+    payment.step(&latch, &headers, Input::Host(HostAction::Tick(1_060)))?;
+    assert_eq!(payment.reask(), Some(&Reask::Reannounce)); // post again, fetch nothing
+    payment.step(&latch, &headers, hand("arcade", 1_061))?;
+    assert_eq!(payment.reask(), None);
+
+    // The instance takes it: the word is `announced` and the list is empty.
+    let accepted = Hint::new("arcade", HintStatus::Accepted, 1_062);
+    payment.step(&latch, &headers, Input::Hint(accepted))?;
+    assert_eq!(payment.word(), &Word::Announced);
+    assert!(payment.handed_to().is_empty());
+
+    // A competitor spends one of its inputs and is mined at 100. The host has
+    // shown that these bytes spend our input; the crate checks their hash.
+    let rival_tx = [0x6b_u8; 191];
+    let rival = State::measured(&rival_tx).txid().to_owned();
+    let leaves = vec![MerklePathLeaf::new_txid(0, rival.clone()), MerklePathLeaf::new(1, "bb".repeat(32))];
+    let proof = Proof::new(&rival_tx, MerklePath::new(100, vec![leaves])?)?;
+    headers.0.insert(100, Header { hash: "cc".repeat(32), merkle_root: proof.root()? });
+    payment.step(&latch, &headers, Input::Evidence(Evidence::Competitor(proof)))?;
+    assert_eq!(payment.word(), &Word::Conflicted { competitors: vec![rival.clone()] });
+    assert_eq!(payment.prior(), Some(&Word::Announced));
+
+    // The competitor's block leaves the active chain.
+    headers.0.insert(100, Header { hash: "dd".repeat(32), merkle_root: "ee".repeat(32) });
+    let mut latched = payment.clone();
+    latched.step(&latch, &headers, Input::Evidence(Evidence::Recheck))?;
+    assert_eq!(latched, payment); // the latch: `conflicted` stands
+    payment.step(&door, &headers, Input::Evidence(Evidence::Recheck))?;
+    assert_eq!(payment.word(), &Word::Announced); // the door: the word held before
+    assert_eq!(payment.reask(), Some(&Reask::CompetitorGone { competitors: vec![rival] }));
+    assert!(payment.rivals()[0].gone()); // the record is kept, marked
+    Ok(())
+}
+```
+
 ## Kinds a later release adds
 
 `Word` is not `#[non_exhaustive]`: a new word is a decision for every host, so
