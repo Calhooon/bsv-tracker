@@ -53,8 +53,8 @@
 //! [`State::tx_len`]: crate::State::tx_len
 
 use crate::{
-    CheckError, CheckedProof, HandedTo, Header, Height, Hint, HintStatus, Proof, Reask, Timestamp,
-    TxId, Verdict, Word, AMBIGUOUS_TX_LEN,
+    CheckError, CheckedProof, Competitor, HandedTo, Header, Height, Hint, HintStatus, Proof, Reask,
+    Timestamp, TxId, Verdict, Word, AMBIGUOUS_TX_LEN,
 };
 use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
 use std::fmt;
@@ -100,6 +100,8 @@ pub(crate) struct Parts {
     pub last_hint_at: Option<Timestamp>,
     pub reask: Option<Reask>,
     pub handed_to: Vec<HandedTo>,
+    pub rivals: Vec<Competitor>,
+    pub prior: Option<Word>,
     /// None for a version 1 row and for a state the host never measured.
     pub tx_len: Option<u64>,
 }
@@ -113,6 +115,8 @@ pub(crate) struct Fields<'a> {
     pub last_hint_at: Option<Timestamp>,
     pub reask: Option<&'a Reask>,
     pub handed_to: &'a [HandedTo],
+    pub rivals: &'a [Competitor],
+    pub prior: Option<&'a Word>,
     pub tx_len: Option<u64>,
 }
 
@@ -120,18 +124,7 @@ pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
     let mut w = Writer(vec![COMPACT_VERSION]);
     w.id(fields.txid);
     w.word(fields.word);
-    match fields.evidence {
-        None => w.byte(0),
-        Some(checked) => {
-            w.byte(1);
-            w.id(checked.proof().txid());
-            w.path(checked.proof().path());
-            w.id(&checked.header().hash);
-            w.id(&checked.header().merkle_root);
-            w.id(checked.root());
-            w.varint(checked.depth());
-        }
-    }
+    w.option(fields.evidence, Writer::checked);
     w.flag(fields.suspect);
     w.len(fields.hints.len());
     for hint in fields.hints {
@@ -150,9 +143,15 @@ pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
         w.string(&held.instance);
         w.varint(held.at);
     }
-    // The record of competitors and the prior word: empty in this release.
-    w.len(0);
-    w.byte(0);
+    // The record of the conflict, the newest at the front, and the prior word.
+    w.len(fields.rivals.len());
+    for rival in fields.rivals {
+        w.id(rival.txid());
+        w.option(rival.tx_len(), Writer::varint);
+        w.option(rival.checked(), Writer::checked);
+        w.flag(rival.gone());
+    }
+    w.option(fields.prior, Writer::word);
     // The measured length, the last field.
     w.option(fields.tx_len, Writer::varint);
     w.0
@@ -170,23 +169,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         return Err(CompactError::Malformed("txid not lowercase"));
     }
     let word = r.word()?;
-    let evidence = if r.flag()? {
-        let proof_txid = r.id()?;
-        let path = r.path()?;
-        let header = Header {
-            hash: r.id()?,
-            merkle_root: r.id()?,
-        };
-        let root = r.id()?;
-        let depth = r.varint()?;
-        let proof = Proof::record(&proof_txid, path).map_err(CompactError::Evidence)?;
-        if proof.txid() != txid {
-            return Err(CompactError::Evidence(CheckError::TxidMismatch));
-        }
-        Some(CheckedProof::restored(proof, header, root, depth).map_err(CompactError::Evidence)?)
-    } else {
-        None
-    };
+    let evidence = r.option(|r| r.checked(&txid))?;
     let suspect = r.flag()?;
     let count = r.count()?;
     let mut hints = Vec::with_capacity(count);
@@ -196,6 +179,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
     let last_hint_at = r.option(Reader::varint)?;
     let reask = r.option(Reader::reask)?;
     let mut handed_to: Vec<HandedTo> = vec![];
+    let mut rivals = vec![];
+    let mut prior = None;
     let mut tx_len = None;
     if version >= 2 {
         let count = r.count()?;
@@ -207,12 +192,19 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
             }
             handed_to.push(HandedTo::new(instance, at));
         }
-        if r.varint()? != 0 {
-            return Err(CompactError::Malformed("competitors"));
+        let count = r.count()?;
+        for _ in 0..count {
+            rivals.push(r.competitor(&txid)?);
         }
-        if r.byte()? != 0 {
-            return Err(CompactError::Malformed("prior word"));
-        }
+        prior = match r.option(Reader::word)? {
+            None => None,
+            // No run writes `mined` or `conflicted` as the word a conflict
+            // began from.
+            Some(None | Some(Word::Conflicted { .. })) => {
+                return Err(CompactError::Malformed("prior word"));
+            }
+            Some(Some(word)) => Some(word),
+        };
         tx_len = r.option(Reader::varint)?;
     }
     if !r.bytes.is_empty() {
@@ -223,11 +215,14 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
     if tx_len == Some(AMBIGUOUS_TX_LEN) && evidence.is_some() {
         return Err(CompactError::Evidence(CheckError::AmbiguousLength));
     }
+    // The instances stand beside `handed`, and beside `conflicted` whose
+    // conflict began from `handed` (kept for its return).
     match (&word, handed_to.is_empty()) {
         (Some(Word::Handed), true) => {
             return Err(CompactError::Malformed("handed word with no instance"));
         }
-        (Some(Word::Handed | Word::Conflicted { .. }), _) | (_, true) => {}
+        (Some(Word::Handed), _) | (_, true) => {}
+        (Some(Word::Conflicted { .. }), _) if prior == Some(Word::Handed) => {}
         _ => {
             return Err(CompactError::Malformed(
                 "instances beside a word that holds none",
@@ -243,6 +238,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         last_hint_at,
         reask,
         handed_to,
+        rivals,
+        prior,
         tx_len,
     })
 }
@@ -323,6 +320,15 @@ impl Writer {
             Word::Abandoned => self.byte(8),
         }
     }
+    /// A checked proof: its txid, path, header hash and root, root and depth.
+    fn checked(&mut self, checked: &CheckedProof) {
+        self.id(checked.proof().txid());
+        self.path(checked.proof().path());
+        self.id(&checked.header().hash);
+        self.id(&checked.header().merkle_root);
+        self.id(checked.root());
+        self.varint(checked.depth());
+    }
     fn path(&mut self, path: &MerklePath) {
         self.height(path.block_height);
         self.len(path.path.len());
@@ -398,6 +404,10 @@ impl Writer {
             Reask::Age => self.byte(5),
             Reask::Spend => self.byte(6),
             Reask::Reannounce => self.byte(7),
+            Reask::CompetitorGone { competitors } => {
+                self.byte(8);
+                self.ids(competitors);
+            }
         }
     }
 }
@@ -518,6 +528,50 @@ impl Reader<'_> {
             _ => return Err(CompactError::Malformed("word tag")),
         }))
     }
+    /// A checked proof of `txid`, read back with [`Proof::record`] and held
+    /// together by `CheckedProof::restored`, never checked against headers.
+    fn checked(&mut self, txid: &str) -> Result<CheckedProof, CompactError> {
+        let proof_txid = self.id()?;
+        let path = self.path()?;
+        let header = Header {
+            hash: self.id()?,
+            merkle_root: self.id()?,
+        };
+        let root = self.id()?;
+        let depth = self.varint()?;
+        let proof = Proof::record(&proof_txid, path).map_err(CompactError::Evidence)?;
+        if proof.txid() != txid {
+            return Err(CompactError::Evidence(CheckError::TxidMismatch));
+        }
+        CheckedProof::restored(proof, header, root, depth).map_err(CompactError::Evidence)
+    }
+    /// One competitor of the record of a conflict on the state of `tracked`:
+    /// its txid, its length, its checked proof and its mark.
+    fn competitor(&mut self, tracked: &str) -> Result<Competitor, CompactError> {
+        let txid = self.id()?;
+        if txid == tracked {
+            return Err(CompactError::Evidence(CheckError::TxidMismatch));
+        }
+        let tx_len = self.option(Self::varint)?;
+        let checked = self.option(|r| r.checked(&txid))?;
+        let gone = self.flag()?;
+        match (&checked, tx_len) {
+            (Some(_), None) => {
+                return Err(CompactError::Malformed("competitor's proof with no length"));
+            }
+            (None, Some(_)) => {
+                return Err(CompactError::Malformed("named competitor with a length"));
+            }
+            (Some(_), Some(AMBIGUOUS_TX_LEN)) => {
+                return Err(CompactError::Evidence(CheckError::AmbiguousLength));
+            }
+            (None, None) if gone => {
+                return Err(CompactError::Malformed("named competitor marked gone"));
+            }
+            _ => {}
+        }
+        Ok(Competitor::restored(txid, tx_len, checked, gone))
+    }
     fn path(&mut self) -> Result<MerklePath, CompactError> {
         let block_height = self.height()?;
         let levels = self.count()?;
@@ -604,6 +658,9 @@ impl Reader<'_> {
             5 => Reask::Age,
             6 => Reask::Spend,
             7 if self.version >= 2 => Reask::Reannounce,
+            8 if self.version >= 2 => Reask::CompetitorGone {
+                competitors: self.ids()?,
+            },
             _ => return Err(CompactError::Malformed("re-ask tag")),
         })
     }
@@ -681,6 +738,9 @@ mod tests {
             Reask::Age,
             Reask::Spend,
             Reask::Reannounce,
+            Reask::CompetitorGone {
+                competitors: vec![],
+            },
         ];
         assert_eq!(every.len(), Reask::LABELS.len());
         let mut tags: Vec<usize> = every.iter().map(reask_tag).collect();

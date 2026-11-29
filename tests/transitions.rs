@@ -814,20 +814,163 @@ fn a_conflicted_word_is_latched_under_every_chain_event_and_a_recheck() {
     }
 }
 
-/// A proof offered as a competitor's whose txid is the tracked one.
+/// A proof offered as a competitor's whose txid is the tracked one: a
+/// competitor is another transaction (`Tracker.competitor_is_another`), so
+/// the door refuses it with `TxidMismatch` and `ProofFailed`, the word and
+/// the record untouched, for every host and in either mode.
+///
+/// It replaces the latch's old answer, which wrote `conflicted` on the
+/// tracked transaction from its own proof:
+///
+/// ```text
+/// step(&mut s, &h, Input::Evidence(Evidence::Competitor(own)));
+/// assert_eq!(s.word(), &Word::Conflicted { competitors: vec![s.txid().to_owned()] });
+/// ```
 #[test]
 fn a_competitor_proof_for_the_tracked_txid() {
     let bytes = tx_bytes(1, 191);
     let own = proof_of(&bytes, 10, 3);
     let mut h = TestHeaders::default();
     h.insert(&own, 10);
-    let mut s = State::measured(&bytes);
-    step(&mut s, &h, Input::Evidence(Evidence::Competitor(own)));
-    // The latch at this commit writes `conflicted` on itself.
+    for recheck in [false, true] {
+        let params = params().with_recheck_conflicted(recheck);
+        let mut s = State::measured(&bytes);
+        step(&mut s, &h, Input::Host(HostAction::Build));
+        let before = s.clone();
+        assert_eq!(
+            s.step(
+                &params,
+                &h,
+                Input::Evidence(Evidence::Competitor(own.clone()))
+            ),
+            Err(CheckError::TxidMismatch)
+        );
+        assert_eq!(s.word(), &Word::Built);
+        assert!(s.rivals().is_empty());
+        assert_eq!(s.prior(), None);
+        assert_eq!(s.reask(), Some(&Reask::ProofFailed { height: 10 }));
+        assert_eq!(s.evidence(), before.evidence());
+        // The proof door is the one that takes it.
+        assert_eq!(
+            s.step(&params, &h, Input::Evidence(Evidence::Proof(own.clone()))),
+            Ok(())
+        );
+        mined(&s, 10);
+    }
+}
+
+/// The record of a conflict (`Tracker.onCompetitor`, `Tracker.onVerdict`):
+/// a checked competitor goes on it at the front with its proof and its own
+/// length, a node's named competitor with neither; the prior word is the
+/// word of the moment the conflict began and is kept while it lasts; a
+/// `mined` word only re-asks; a `rejected` verdict leaves record and prior.
+#[test]
+fn the_record_and_the_prior_word() {
+    let mut h = TestHeaders::default();
+    let x = competitor(2, 10, 3);
+    let z = competitor(3, 11, 3);
+    h.insert(&x, 10);
+    h.insert(&z, 11);
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(&mut s, &h, hint(HintStatus::Seen, 1));
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(x.clone())));
+    assert_eq!(s.prior(), Some(&Word::Seen));
+    assert_eq!(s.rivals().len(), 1);
+    assert_eq!(s.rivals()[0].txid(), x.txid());
+    assert_eq!(s.rivals()[0].tx_len(), Some(191));
+    assert_eq!(s.rivals()[0].checked().unwrap().height(), 10);
+    assert!(s.rivals()[0].standing() && !s.rivals()[0].gone());
+    step(
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+            competitors: vec![hash(4)],
+        })),
+    );
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(z.clone())));
     assert_eq!(
         s.word(),
         &Word::Conflicted {
-            competitors: vec![s.txid().to_owned()]
+            competitors: vec![z.txid().into(), hash(4), x.txid().into()]
         }
     );
+    let named: Vec<(&str, Option<u64>, bool)> = s
+        .rivals()
+        .iter()
+        .map(|r| (r.txid(), r.tx_len(), r.checked().is_some()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (z.txid(), Some(191), true),
+            (hash(4).as_str(), None, false),
+            (x.txid(), Some(191), true),
+        ]
+    );
+    // The prior word is the one the conflict began from.
+    assert_eq!(s.prior(), Some(&Word::Seen));
+    let record = s.rivals().to_vec();
+    step(
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Rejected {
+            reason: "no".into(),
+        })),
+    );
+    assert_eq!(s.rivals(), record.as_slice());
+    assert_eq!(s.prior(), Some(&Word::Seen));
+    // A conflict that begins again starts its own record from the word of
+    // its moment.
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(x.clone())));
+    assert_eq!(
+        s.prior(),
+        Some(&Word::Rejected {
+            reason: "no".into()
+        })
+    );
+    assert_eq!(s.rivals().len(), 1);
+    // A mined word re-asks and keeps its record as it was.
+    let own = proof(&hash(1), 12, 3);
+    h.insert(&own, 12);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(own)));
+    let kept = s.rivals().to_vec();
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(z)));
+    mined(&s, 12);
+    assert_eq!(s.reask(), Some(&Reask::Recheck));
+    assert_eq!(s.rivals(), kept.as_slice());
+}
+
+/// K4's scope (the crate's issue 57): a measure of 64 bytes is a fault road
+/// for the tracked transaction's own proof alone. A competitor's proof on
+/// the record is the competitor's and is judged by its own length: the
+/// tracked transaction's measure never unsays it, and the competitor's door
+/// never reads that measure.
+#[test]
+fn a_competitors_length_and_the_tracked_measure_are_kept_apart() {
+    let ours = tx_bytes(1, 64);
+    let x = competitor(2, 10, 3);
+    let mut h = TestHeaders::default();
+    h.insert(&x, 10);
+    // Unmeasured, conflicted on X's proof, then measured at 64: no fault,
+    // the word and the record kept.
+    let mut s = State::new(txid_of(&ours));
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(x.clone())));
+    let before = s.clone();
+    assert_eq!(s.measure(&ours), Ok(()));
+    assert_eq!(s.tx_len(), Some(64));
+    assert_eq!(s.word(), before.word());
+    assert_eq!(s.rivals(), before.rivals());
+    assert_eq!(s.rivals()[0].tx_len(), Some(191));
+    // Measured at 64 from birth: the competitor's door takes X's proof.
+    let mut m = State::measured(&ours);
+    step(&mut m, &h, Input::Evidence(Evidence::Competitor(x.clone())));
+    assert_eq!(
+        m.word(),
+        &Word::Conflicted {
+            competitors: vec![x.txid().to_owned()]
+        }
+    );
+    assert_eq!(m.rivals()[0].tx_len(), Some(191));
+    assert_eq!(m.tx_len(), Some(64));
 }

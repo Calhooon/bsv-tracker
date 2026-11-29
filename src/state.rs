@@ -143,15 +143,26 @@ pub enum Evidence {
     /// proof taken out of a record, which carries no length
     /// ([`CheckError::Unmeasured`]).
     Proof(Proof),
-    /// A proof of a competing transaction's inclusion. What the host must
-    /// have shown: that the competitor spends an input of the tracked
-    /// transaction, which the crate cannot see. The proof is built from the
-    /// competitor's own bytes ([`Proof::new`]), so its txid is their hash
-    /// and its length is theirs; any other proof is refused
-    /// ([`CheckError::Unmeasured`]). The competitor is judged by its own
-    /// length, never by the tracked transaction's measure. A competitor
-    /// known only by someone's word is a hint or a node's verdict, never
-    /// this.
+    /// A proof of a competing transaction's inclusion.
+    ///
+    /// The hash of the competitor's bytes is the crate's check: the proof is
+    /// built from the competitor's own bytes ([`Proof::new`]), so its txid
+    /// is their hash and its length is theirs, and any other proof is
+    /// refused ([`CheckError::Unmeasured`]). The spend of our input stays the
+    /// host's: the host offers a proof here only when those bytes spend an
+    /// input of the tracked transaction, which the crate cannot see. A
+    /// competitor is another transaction: a proof whose txid is the tracked
+    /// one is refused ([`CheckError::TxidMismatch`]), for every host and in
+    /// either mode, and goes to [`Evidence::Proof`] instead. The competitor
+    /// is judged by its own length, never by the tracked transaction's
+    /// measure. A competitor known only by someone's word is a hint or a
+    /// node's verdict, never this.
+    ///
+    /// A checked competitor goes on the record of the conflict
+    /// ([`State::rivals`]) with its proof and its length, and the word held
+    /// when the conflict began is kept ([`State::prior`]): the recheck of
+    /// `conflicted` ([`Params::recheck_conflicted`]) reads both.
+    /// `Tracker.onCompetitor`.
     Competitor(Proof),
     /// A chain event from the host's header feed.
     Chain(ChainEvent),
@@ -184,6 +195,82 @@ impl HandedTo {
             instance: instance.into(),
             at,
         }
+    }
+}
+/// A competitor on the record of a conflict (`Tracker.Competitor`): its txid,
+/// its measured length, the proof the host's headers confirmed when the word
+/// was written with the header it was checked against (or none for a
+/// competitor a node's verdict named, which no root rechecks), and whether a
+/// recheck found its root gone.
+///
+/// The fields are private: a competitor is written by the crate's doors
+/// alone ([`Evidence::Competitor`], [`NodeVerdict::Conflicted`]) and read by
+/// [`State::rivals`]. It has no serde form, since a checked proof has none
+/// (bytes are not a check); a host stores the inputs that built it, or the
+/// whole state by [`State::to_compact`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Competitor {
+    txid: TxId,
+    tx_len: Option<u64>,
+    checked: Option<Arc<CheckedProof>>,
+    gone: bool,
+}
+impl Competitor {
+    /// A competitor a node's verdict named: no proof, no length.
+    fn named(txid: TxId) -> Self {
+        Self {
+            txid,
+            tx_len: None,
+            checked: None,
+            gone: false,
+        }
+    }
+    /// A competitor on the record, as the compact form restores it.
+    pub(crate) fn restored(
+        txid: TxId,
+        tx_len: Option<u64>,
+        checked: Option<CheckedProof>,
+        gone: bool,
+    ) -> Self {
+        Self {
+            txid,
+            tx_len,
+            checked: checked.map(Arc::new),
+            gone,
+        }
+    }
+    /// The competing transaction.
+    #[must_use]
+    pub fn txid(&self) -> &str {
+        &self.txid
+    }
+    /// The competitor's own length in bytes, measured from the bytes its
+    /// proof was built from: `Some` for a competitor entered by a proof
+    /// (never [`AMBIGUOUS_TX_LEN`]), `None` for one a node's verdict named.
+    /// It is the competitor's alone and never the tracked transaction's
+    /// measure ([`State::tx_len`]). Ahead of the Lean: the field's name there
+    /// will be `Competitor.txLen`.
+    #[must_use]
+    pub fn tx_len(&self) -> Option<u64> {
+        self.tx_len
+    }
+    /// The competitor's checked proof and the header it was checked against,
+    /// or `None` for a competitor a node's verdict named.
+    #[must_use]
+    pub fn checked(&self) -> Option<&CheckedProof> {
+        self.checked.as_deref()
+    }
+    /// Whether a recheck found the competitor's root gone from the host's
+    /// headers at its height. Once marked, it stays marked.
+    #[must_use]
+    pub fn gone(&self) -> bool {
+        self.gone
+    }
+    /// Whether no recheck has found the competitor's root gone
+    /// (`Tracker.Competitor.standing`).
+    #[must_use]
+    pub fn standing(&self) -> bool {
+        !self.gone
     }
 }
 /// Acts supplied by the host, including its clock and spend guard.
@@ -313,6 +400,15 @@ pub enum Reask {
     /// request, and never [`Reask::Age`]; the next
     /// [`HostAction::HandOver`] clears it. `Tracker.Reask.reannounce`.
     Reannounce,
+    /// Every competitor's root is gone from the host's headers: the
+    /// `conflicted` word has returned to the word held before the conflict
+    /// ([`State::prior`]). Fetch the tracked transaction's proof and the
+    /// named competitors' proofs again. Written only under
+    /// [`Params::recheck_conflicted`]. `Tracker.Reask.competitorGone`.
+    CompetitorGone {
+        /// The competitors the `conflicted` word named before it returned.
+        competitors: Vec<TxId>,
+    },
 }
 impl Reask {
     /// Every kind's word, in declaration order, which is the order of the
@@ -327,6 +423,7 @@ impl Reask {
         "age",
         "spend",
         "reannounce",
+        "competitor_gone",
     ];
     /// The kind's stable word, the payload not in it: `reorg` for
     /// `Reorg { fork_height: 10 }`, `hint` for any `Hint(_)`.
@@ -341,6 +438,7 @@ impl Reask {
             Self::Age => "age",
             Self::Spend => "spend",
             Self::Reannounce => "reannounce",
+            Self::CompetitorGone { .. } => "competitor_gone",
         }
     }
 }
@@ -404,6 +502,24 @@ pub struct Params {
     /// [`doubts::accepts`]: crate::doubts::accepts
     /// [`decode_envelope`]: crate::decode_envelope
     pub versions: Vec<u64>,
+    /// Which of the two machines the host runs. `false`, the default, is
+    /// the latch (`Tracker.step`): a `conflicted` word stays `conflicted`
+    /// under every chain event and recheck, and leaves only by its own
+    /// checked proof or a node's `rejected`. `true` is the machine with the
+    /// door (`Tracker.stepRecheck`): a chain event that names a standing
+    /// competitor on a `conflicted` word's record ([`State::rivals`]), and an
+    /// executed [`Evidence::Recheck`] on that word, read the host's header at
+    /// each standing competitor's height. When every competitor's root is
+    /// gone, the word returns to the word held before the conflict
+    /// ([`State::prior`]), a `seen` as `announced`, with
+    /// [`Reask::CompetitorGone`]; a competitor a node's verdict named never
+    /// leaves this way. Every other input runs the latch's step in either
+    /// mode.
+    ///
+    /// A host turns it on only when its own rules for a returned word are
+    /// ready: a coin it released when the payment read `conflicted` is still
+    /// released after the return, unless the host locks it back.
+    pub recheck_conflicted: bool,
 }
 impl Params {
     /// The row versions [`decode_envelope`](crate::decode_envelope) reads: 1,
@@ -412,7 +528,8 @@ impl Params {
 
     /// The parameters a host must say: the age threshold, in the clock's
     /// seconds, and the spend depth. The feed's named number is absent (no
-    /// check, today's host) and the row versions are [`Params::VERSIONS`].
+    /// check, today's host), the row versions are [`Params::VERSIONS`] and
+    /// the machine is the latch ([`Params::recheck_conflicted`] is `false`).
     #[must_use]
     pub fn new(age_threshold: Timestamp, spend_depth: u64) -> Self {
         Self {
@@ -420,6 +537,7 @@ impl Params {
             bound: None,
             spend_depth,
             versions: Self::VERSIONS.to_vec(),
+            recheck_conflicted: false,
         }
     }
 
@@ -443,6 +561,14 @@ impl Params {
         self.versions = versions;
         self
     }
+
+    /// The same parameters with the machine `recheck_conflicted` names:
+    /// `true` for the machine with the door, `false` for the latch.
+    #[must_use]
+    pub fn with_recheck_conflicted(mut self, recheck_conflicted: bool) -> Self {
+        self.recheck_conflicted = recheck_conflicted;
+        self
+    }
 }
 /// The complete private state of one transaction.
 ///
@@ -459,6 +585,8 @@ pub struct State {
     last_hint_at: Option<Timestamp>,
     reask: Option<Reask>,
     handed_to: Vec<HandedTo>,
+    rivals: Vec<Competitor>,
+    prior: Option<Word>,
     tx_len: Option<u64>,
 }
 impl State {
@@ -505,6 +633,8 @@ impl State {
             last_hint_at: None,
             reask: None,
             handed_to: vec![],
+            rivals: vec![],
+            prior: None,
             tx_len,
         }
     }
@@ -553,6 +683,25 @@ impl State {
     #[must_use]
     pub fn handed_to(&self) -> &[HandedTo] {
         &self.handed_to
+    }
+    /// The record of the conflict (`Tracker.State.rivals`), the newest at the
+    /// front: each competitor a checked competitor's proof or a node's
+    /// `conflicted` verdict put on it, beside and never in
+    /// [`State::evidence`]. A conflict that begins starts its own record; a
+    /// later competitor joins it while the word is `conflicted`. Kept, with
+    /// its marks, after the word leaves `conflicted`.
+    #[must_use]
+    pub fn rivals(&self) -> &[Competitor] {
+        &self.rivals
+    }
+    /// The word held when the conflict began (`Tracker.State.prior`), or
+    /// `None` before any conflict. Never `Mined` and never `Conflicted`. The
+    /// latch reads it nowhere; under [`Params::recheck_conflicted`] a
+    /// conflict whose every competitor's root is gone returns to it, a
+    /// `Seen` as `Announced`.
+    #[must_use]
+    pub fn prior(&self) -> Option<&Word> {
+        self.prior.as_ref()
     }
     /// The transaction's measured length in bytes, or `None` where the host
     /// never handed the bytes. It is written only from bytes the crate hashed
@@ -677,6 +826,8 @@ impl State {
             last_hint_at: self.last_hint_at,
             reask: self.reask.as_ref(),
             handed_to: &self.handed_to,
+            rivals: &self.rivals,
+            prior: self.prior.as_ref(),
             tx_len: self.tx_len,
         })
     }
@@ -738,6 +889,8 @@ impl State {
             last_hint_at: parts.last_hint_at,
             reask: parts.reask,
             handed_to: parts.handed_to,
+            rivals: parts.rivals,
+            prior: parts.prior,
             tx_len: parts.tx_len,
         };
         if mined {
@@ -947,6 +1100,14 @@ impl State {
         }
     }
 
+    /// `Tracker.onCompetitor`, in order: the tracked txid itself is refused
+    /// (a competitor is another transaction); then the competitor's own
+    /// length, read from its bytes and never the tracked transaction's
+    /// measure; then the header check. A checked competitor writes
+    /// `Conflicted` with itself at the front and goes on the record with its
+    /// proof and length, the word of this moment kept as the prior word when
+    /// the conflict begins, unless the word is `Mined`, whose proof is
+    /// re-asked instead. The list of instances is untouched.
     fn on_competitor<H: Headers + ?Sized>(
         &mut self,
         headers: &H,
@@ -954,22 +1115,38 @@ impl State {
     ) -> Result<(), CheckError> {
         let height = proof.height();
         let competitor = proof.txid().to_owned();
-        // The competitor's own length, read from its bytes; never the tracked
-        // transaction's measure.
-        if !matches!(proof.length(), Some(Len::Measured(_))) {
+        if competitor == self.txid {
+            self.reask = Some(Reask::ProofFailed { height });
+            return Err(CheckError::TxidMismatch);
+        }
+        let Some(Len::Measured(tx_len)) = proof.length() else {
             self.reask = Some(Reask::ProofFailed { height });
             return Err(CheckError::Unmeasured);
-        }
+        };
         match crate::evidence::check_snapshot(headers, proof) {
-            Ok(_) => {
-                match &mut self.word {
-                    Word::Mined(_) => self.reask = Some(Reask::Recheck),
-                    Word::Conflicted { competitors } => competitors.insert(0, competitor),
-                    _ => {
-                        self.word = Word::Conflicted {
+            Ok(checked) => {
+                if matches!(self.word, Word::Mined(_)) {
+                    self.reask = Some(Reask::Recheck);
+                    return Ok(());
+                }
+                let entry = Competitor {
+                    txid: competitor.clone(),
+                    tx_len: Some(tx_len),
+                    checked: Some(Arc::new(checked)),
+                    gone: false,
+                };
+                if let Word::Conflicted { competitors } = &mut self.word {
+                    competitors.insert(0, competitor);
+                    self.rivals.insert(0, entry);
+                } else {
+                    let before = std::mem::replace(
+                        &mut self.word,
+                        Word::Conflicted {
                             competitors: vec![competitor],
-                        }
-                    }
+                        },
+                    );
+                    self.rivals = vec![entry];
+                    self.prior = Some(before);
                 }
                 Ok(())
             }
@@ -1079,28 +1256,54 @@ impl State {
         matches!(&self.word, Word::Mined(m) if m.checked().header().hash == block_hash)
     }
 
+    /// `Tracker.onVerdict`: a `Mined` word re-asks its proof. Else
+    /// `Rejected` writes its word, empties the list of instances and leaves
+    /// the record and the prior word; `Conflicted` writes its competitors at
+    /// the front, puts them on the record with no proof (no root rechecks
+    /// them) and keeps the prior word as a competitor's proof does.
     fn on_verdict(&mut self, verdict: NodeVerdict) {
         if matches!(self.word, Word::Mined(_)) {
             self.reask = Some(Reask::Recheck);
             return;
         }
-        self.word = match verdict {
+        match verdict {
             // `Tracker.verdictHanded`: `rejected` empties the list,
             // `conflicted` keeps it.
             NodeVerdict::Rejected { reason } => {
                 self.handed_to.clear();
-                Word::Rejected { reason }
+                self.word = Word::Rejected { reason };
             }
-            NodeVerdict::Conflicted { mut competitors } => {
+            NodeVerdict::Conflicted { competitors } => {
+                let named: Vec<Competitor> =
+                    competitors.iter().cloned().map(Competitor::named).collect();
                 if let Word::Conflicted {
                     competitors: previous,
-                } = &self.word
+                } = &mut self.word
                 {
-                    competitors.extend(previous.iter().cloned());
+                    previous.splice(0..0, competitors);
+                    self.rivals.splice(0..0, named);
+                } else {
+                    let before =
+                        std::mem::replace(&mut self.word, Word::Conflicted { competitors });
+                    self.rivals = named;
+                    self.prior = Some(before);
                 }
-                Word::Conflicted { competitors }
             }
-        };
+        }
+    }
+}
+
+/// `Tracker.leaveWord`: the word a conflict leaves to, the word held before
+/// it with the hint tier no higher than `Announced` (a `Seen` held before
+/// returns as `Announced`). Never `Mined` and never `Conflicted`: a prior
+/// word that names one, or none, reads `Unknown`.
+// Read by the door, which the next change brings.
+#[allow(dead_code)]
+pub(crate) fn leave_word(prior: Option<&Word>) -> Word {
+    match prior {
+        Some(Word::Seen) => Word::Announced,
+        Some(Word::Mined(_) | Word::Conflicted { .. }) | None => Word::Unknown,
+        Some(word) => word.clone(),
     }
 }
 
@@ -1210,5 +1413,32 @@ mod tests {
             })
         );
         assert_eq!(state, before);
+    }
+
+    /// `Tracker.leaveWord`, every arm: `seen` returns as `announced`; a
+    /// prior word that is `mined`, `conflicted` or none reads `unknown`;
+    /// every other word returns as it was.
+    #[test]
+    fn leave_word_caps_seen_and_never_returns_a_chain_claim_it_cannot_hold() {
+        use super::leave_word;
+        assert_eq!(leave_word(Some(&Word::Seen)), Word::Announced);
+        assert_eq!(leave_word(None), Word::Unknown);
+        assert_eq!(
+            leave_word(Some(&Word::Conflicted {
+                competitors: vec!["x".into()]
+            })),
+            Word::Unknown
+        );
+        for word in [
+            Word::Unknown,
+            Word::Built,
+            Word::Handed,
+            Word::Announced,
+            Word::Stale,
+            Word::Rejected { reason: "r".into() },
+            Word::Abandoned,
+        ] {
+            assert_eq!(leave_word(Some(&word)), word);
+        }
     }
 }

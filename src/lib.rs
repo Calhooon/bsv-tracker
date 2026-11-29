@@ -19,7 +19,8 @@ pub use evidence::{
 pub use hints::{Hint, HintStatus, Verdict, VerdictError};
 pub use host::{Clock, HintSource, ProofFetcher, SpendCheck};
 pub use state::{
-    Evidence, HandedTo, HostAction, Input, Mined, NodeVerdict, Params, Reask, State, Word,
+    Competitor, Evidence, HandedTo, HostAction, Input, Mined, NodeVerdict, Params, Reask, State,
+    Word,
 };
 pub use tracker::{ChainUpdate, Tracker};
 
