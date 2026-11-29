@@ -56,7 +56,10 @@ so the host tells it the length, and these are the host's duties:
   unmeasured, and a host that holds its bytes hands them to `State::measure`
   before it serves the inclusion.
 - Build a competitor's proof from the competitor's own bytes; any other is
-  refused (`CheckError::Unmeasured`).
+  refused (`CheckError::Unmeasured`). The hash of those bytes is the crate's
+  check; that they spend an input of the tracked transaction stays the
+  host's to have shown. A proof for the tracked transaction itself is no
+  competitor's and is refused (`CheckError::TxidMismatch`).
 - Read every `Result` of a measure or a restore. `State::measure`,
   `Tracker::track_bytes` and `Tracker::restore` answer
   `CheckError::AmbiguousLength` when a measure of 64 bytes meets a proof the
@@ -101,8 +104,9 @@ An unavailable header or failed check keeps the word and schedules a re-ask.
 Broadcaster rejection and
 mempool conflict do not by themselves write `Rejected` or `Conflicted`.
 `NodeVerdict` is a separate host-supplied authority boundary; a host must not
-relabel a broadcaster's refusal as a local node verdict. The host also supplies
-the fact that a proved competitor spends one of the tracked inputs.
+relabel a broadcaster's refusal as a local node verdict. The crate checks that
+a competitor's proof was built from bytes that hash to its txid; the host
+supplies the fact that those bytes spend one of the tracked inputs.
 
 The host supplies `Headers`, `ProofFetcher`, `HintSource` and `Clock`, executes
 scheduled re-asks and reports decoding and check errors. After a chain event a

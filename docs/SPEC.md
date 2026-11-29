@@ -90,7 +90,7 @@ A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC
 
 No proof built from 64 bytes or on a stated 64 reaches the door: neither constructor yields one. A proof the door takes is kept in the record with no length: the state's measure, beside it, is the length. A row "built from bytes at another length" is reachable only by two byte strings of one hash; the unit test in `src/state.rs` reaches it.
 
-The competitor door takes a proof built from the competitor's own bytes and refuses any other, `Err(Unmeasured)` with the word kept and `Reask::ProofFailed`. The competitor is judged by its own length, never by the tracked transaction's measure: a state measured at 64 still takes a competitor's proof. That the competitor spends an input of the tracked transaction stays the host's to have shown.
+The competitor door takes a proof built from the competitor's own bytes and refuses any other, `Err(Unmeasured)` with the word kept and `Reask::ProofFailed`. The competitor is judged by its own length, never by the tracked transaction's measure: a state measured at 64 still takes a competitor's proof. The hash of the competitor's bytes is the crate's check; that the competitor spends an input of the tracked transaction stays the host's to have shown. A proof offered as a competitor's for the tracked txid itself is refused, `Err(TxidMismatch)` with the word and the record kept and `Reask::ProofFailed` (for #47): the proof door is the one that takes it. A competitor's length is kept on the record of the conflict beside its proof (`Competitor::tx_len`) and never unsays the tracked transaction's word.
 
 ### The fault roads
 
