@@ -158,6 +158,15 @@ jobs:
             brc237_t64_is_never_proven | tee proof_length.out
           grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored' proof_length.out
 
+      # tests/vectors/tracker/rows_of_record.json: the Lean's rows of the word
+      # handed, under the machine without the recheck
+      - name: The tracker's rows of record
+        run: |
+          cargo test --locked --test tracker_rows -- --exact --nocapture \
+            rows_of_record_handed | tee tracker_rows.out
+          grep -q '^rows_of_record_handed: 46 rows under step, 0 divergences, 0 not spelled$' tracker_rows.out
+          grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored' tracker_rows.out
+
   # The wallet, the overlay engine and the app layer host this crate in wasm.
   wasm32:
     runs-on: ubuntu-latest
