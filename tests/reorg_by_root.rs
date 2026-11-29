@@ -195,3 +195,89 @@ fn a_mempool_presence_over_built_and_over_announced_reads_announced() {
     // The same word either way.
     assert_eq!(built.word(), announced.word());
 }
+
+/// The latch's outputs over a registry that holds a `mined` word at 100, a
+/// `conflicted` word whose competitor's proof is at 104, and a `conflicted`
+/// word a node named: every chain event the feed carries, with the blocks at
+/// 100 and 104 replaced before the reorg. The updates of each event and the states
+/// after the last.
+fn latch_outputs(params: Params) -> (Vec<Vec<ChainUpdate>>, Vec<State>) {
+    let mut h = TestHeaders::default();
+    let mut tracker = Tracker::new(params);
+    let own = proof(&hash(100), 100, 7);
+    h.insert(&own, 100);
+    tracker
+        .apply(&hash(100), &h, Input::Evidence(Evidence::Proof(own)))
+        .unwrap();
+    let rival = competitor(2, 104, 7);
+    h.insert(&rival, 104);
+    tracker
+        .apply(&hash(1), &h, Input::Host(HostAction::Build))
+        .unwrap();
+    tracker
+        .apply(&hash(1), &h, hint(HintStatus::Accepted, 1))
+        .unwrap();
+    tracker
+        .apply(&hash(1), &h, Input::Evidence(Evidence::Competitor(rival)))
+        .unwrap();
+    tracker
+        .apply(
+            &hash(3),
+            &h,
+            Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+                competitors: vec![hash(4)],
+            })),
+        )
+        .unwrap();
+    let block = h.headers[&104].hash.clone();
+    let mut updates = vec![
+        tracker.on_chain(&h, fork(100)),
+        tracker.on_chain(&h, split(100)),
+        tracker.on_chain(&h, split_resolved(100)),
+        tracker.on_chain(&h, tip(104, 104)),
+        tracker.on_chain(&h, ChainEvent::Invalidated { block_hash: block }),
+    ];
+    h.move_root(100, 300);
+    h.move_root(104, 304);
+    updates.push(tracker.on_chain(&h, reorg(99)));
+    updates.push(tracker.on_chain(&h, tip(105, 105)));
+    let states = [hash(100), hash(1), hash(3)]
+        .iter()
+        .map(|t| tracker.get(t).unwrap().clone())
+        .collect();
+    (updates, states)
+}
+
+#[test]
+fn the_latch_selects_no_conflicted_word_and_moves_none() {
+    let (updates, states) = latch_outputs(params());
+    // An event names the mined word alone, never a conflicted one: the
+    // resolved split clears the fork's mark, so the tip names nothing, and
+    // the invalidated block is the competitor's.
+    let named: Vec<Vec<&str>> = updates
+        .iter()
+        .map(|u| u.iter().map(|c| c.txid.as_str()).collect())
+        .collect();
+    let mined_word = hash(100);
+    let m = mined_word.as_str();
+    assert_eq!(
+        named,
+        [vec![m], vec![m], vec![m], vec![], vec![], vec![m], vec![]]
+    );
+    assert_eq!(states[0].word(), &Word::Stale);
+    assert_eq!(states[0].reask(), Some(&Reask::Reorg { fork_height: 99 }));
+    assert_eq!(
+        states[1].word(),
+        &Word::Conflicted {
+            competitors: vec![competitor(2, 104, 7).txid().to_owned()]
+        }
+    );
+    assert!(!states[1].suspect());
+    assert_eq!(states[1].reask(), None);
+    assert_eq!(
+        states[2].word(),
+        &Word::Conflicted {
+            competitors: vec![hash(4)]
+        }
+    );
+}
