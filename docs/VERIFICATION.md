@@ -1707,3 +1707,104 @@ Not mirrored here, each a host's: the wallet's statements over the word (`lean/W
 | `a_version_1_conflicted_row_is_latched_with_the_door_off` | the same row and join with the door off: the reorg leaves the state whole | green | green |
 | `a_version_1_conflicted_row_nothing_joins_never_leaves_and_writes_back_whole` | the row restored and never joined, the door on, two reorgs, a recheck and a tip: the state as restored, its record empty, and its bytes the version 1 row with the opening byte `02` and four empty fields, spelled as a literal | green | green |
 | `a_conflicted_word_and_its_record_name_the_same_competitors` (`tests/compact.rs`) `[AHEAD OF THE LEAN]` | over the round trip's generator (256 cases), every other case born a restored version 1 row on `hash(9)`, each step under the door or the latch: after every step a `conflicted` word's ids and its record's standing ids are one set unless the record is empty, an empty record stands beside the row's own word alone, and a restored row returns only from a later conflict begun after the subject's own proof ended the row's | red | green: 129 restored rows, 46 joins on a restored row, 1 return of a later conflict |
+
+## The recheck of `conflicted`'s tests of record (for #47, 2026-11-29)
+
+The record of a conflict, the prior word and the door behind `Params::recheck_conflicted` landed in an earlier change; this section is their tests of record: the Lean's executable rows of both machines in the rows file with their replay, and the theorems of the section "The recheck of `conflicted`" as properties. The crate is one machine with a mode (the keeper's ruling, on the condition that its tests run the Lean's rows of both machines): the replay runs each row under the machine its source runs it in.
+
+[SRC] The stack: bsv-stack-lean at `a7ef91de` (`a7ef91de104944e3b02c920a935e8549c19dcc89`), `lean/Tracker.lean` (blob `c2a6045a`), the namespaces `Tracker.HandedRows` and `Tracker.LeafRows` and the section "The recheck of `conflicted`". Its `main` on this host's clone is the same commit, read without a fetch: `onCompetitor` and `onVerdict` still keep the record of a restored version 1 row as it was, so the crate's named join stays `[AHEAD OF THE LEAN]`.
+
+[X] The rows, counted at that commit with `grep -c '^#guard'`: 110 in the file; `HandedRows` 93, of which the 47 from "The competitor's proof goes on the record" to the namespace's end are the record's and the door's (the plan's 47); `LeafRows` 5. 52 rows of the Lean, against the plan's 52 (which counted 47, 4 of `LeafRows` and 1 of the crate's own): all 52 are transcribed, one of them is not spelled, and the crate's own row comes beside them, 53 in all.
+
+**The rows file**, `tests/vectors/tracker/rows_of_record.json` (sha256 `0e8f13056b9fd5dfd0785f870c0347f1565a918176216f87313c6ec9fec2d3e1`). Each row names its group (`handed`, `recheck`, `leaf`, `crate`) and the machine it runs under (`step`, the latch, `State::step` under `Params::new(10, 1)`; `recheck`, the door, the same with `with_recheck_conflicted(true)`), and each input of a new row's trace the machine the source passes it through: the source's `runH` and `run P` are `step`, its `runR` is `recheck`. The `LeafRows` rows run under `⟨0, 1⟩` (`params: P0`). The headers are the source's (`h0`, `hX`, `hY`, `hT`, `hXZ`, `hYZ`, `hA`, `hA'`, `hB`), a block's hash is its name's bytes read as a number, and `root-B`, `LeafRows`' block holding T and X, is the root of two proofs that name each other as their sibling. The competitors are bytes (`X`, `Z`; `V` is named by a verdict alone) and their proofs are built from them. The new asserts read the prior word, the mark, the record (each competitor's txid, its checked proof's height, root, leaf and header), the marks in order, the evidence of another trace's state, the Lean's `view` (`word.chain()`, `evidence()`, `suspect()`) against another's, and `conflictReads` as the header reads of one recheck under the door, counted. The Lean's machine answers no error; the crate's error beside a state is printed and the row judges the state (a row of the word's 46 names none, and an error there is a divergence).
+
+| group | rows | under `recheck` | under `step` |
+|---|---|---|---|
+| `handed` | 46 | | 46 |
+| `recheck` | 47 | 45 | 2 (`returned.5`, the latch's reorg on `conflictedT`; `other_words.1`, `staleT` built by `run P`) |
+| `leaf` | 5 | | 5 (`leaf.4` not spelled) |
+| `crate` | 1 | | 1 (`self_competitor_refused`) |
+
+Not spelled, by name: `leaf.4`, a competitor named "C" offered X's proof. `Evidence::Competitor(Proof)` names the competitor by its proof's own txid, so a proof of another leaf cannot be offered for C.
+
+**The replay**, `tests/tracker_rows.rs`. `rows_of_record_handed` is as before. `rows_of_record_recheck` runs the 53 rows each under its own machine, then every row of the latch in the file (54: the word's 46, the two of the door's group, the leaf rows and the crate's) a second time with the flag on wherever the Lean's `stepRecheck_eq_step` states the two machines agree: its premise, that a step meets a word that is not `conflicted` or an input that is neither a chain event nor a recheck, is read at every step of the row's trace and of a trace it compares with; a row where it fails is printed as not covered and not judged, since no theorem states the machines agree there. No row starts from a state stored before the record existed (every row starts at `State.init "T"`), so no row is one the crate answers ahead of the Lean by its named join: the count is 0.
+
+```text
+$ cargo test --locked --test tracker_rows -- --exact --nocapture rows_of_record_handed rows_of_record_recheck
+rows_of_record_handed: 46 rows under step, 0 divergences, 0 not spelled
+not spelled: leaf.4: a competitor named C offered X's proof: the crate names a competitor by its proof's own txid (Evidence::Competitor(Proof)), so a proof of another leaf cannot be offered for C
+the crate's error beside the state: fail_closed.1: the step ["reorg",100,1,["B100"],"B101b"] answered Unavailable(100)
+the crate's error beside the state: leaf.1: the step ["proof",100,"root-B","X"] answered TxidMismatch
+the crate's error beside the state: self_competitor_refused: the step ["competitor","T",101,"root-T","T"] answered TxidMismatch
+rows_of_record_recheck: 53 rows, 45 under recheck and 8 under step, 0 divergences, 1 not spelled, 0 ahead of the Lean
+not covered by stepRecheck_eq_step: returned.5: a conflicted word meets ["reorg",100,1,["B100"],"B101b"]
+rows_of_record_latch_through_the_door: 52 of 54 rows of the latch covered by stepRecheck_eq_step and replayed under recheck, 1 not covered, 0 divergences, 1 not spelled
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+(Lines of the same kind for `fail_closed.2` to `.4` and `leaf.2` are left out above.) The `vectors` job runs both by name and greps the three count lines: its named passes go from 13 to 14.
+
+**The properties**, `tests/recheck_properties.rs`: 26 tests, 23 named for the Lean theorems they mirror and 3 of the crate's own, 256 cases each from the explicit ChaCha seed with no failure persistence. Every trace of up to 59 acts runs from the subject's birth under both machines: every host act and the three of the hand-over, every hint status, the subject's own proof by either constructor with and without its header, the proofs of two competitors (`tx_bytes(2, 191)`, `tx_bytes(3, 191)`) built from their bytes with and without their header, both verdicts (a `conflicted` one naming one of the two or a competitor no proof is offered for), the competitors' roots moved, dropped and put back, reorgs, forks, tips, splits, resolved splits, invalidations, rechecks under headers that answer, have no header and fault, and the measure. An act's statement is asked of it played on a copy of every state under the trace's headers, the same with every root moved, and headers that answer nothing. Each premise is met in some case (checked). The Lean's `rootGone`, `unanswered`, `rivalAtOrAbove` and `leaveWord` are mirrored in the test under their names.
+
+| test | the Lean's theorem | what is checked |
+|---|---|---|
+| `step_conflicted_latched` | `step_conflicted_latched` | over the latch, every chain event and recheck leaves a `conflicted` state as it is |
+| `stepRecheck_eq_step` | `stepRecheck_eq_step` | on every step its premise covers, the two machines give the same state and answer (a `conflicted` word meeting another input occurs) |
+| `recheckConflict_spares_others` | `recheckConflict_spares_others`, by the crate's road (`stepRecheck_of_not_conflicted`) | off `conflicted`, the door's chain rows and recheck are the latch's |
+| `recheckConflict_leaves_iff` | `recheckConflict_leaves_iff` | a recheck returns exactly when the record is not empty and each competitor is gone or its root is gone (both sides occur) |
+| `conflict_leaves_to_prior` | `conflict_leaves_to_prior` | a return writes `leaveWord prior`, `CompetitorGone` of the word's competitors, the mark cleared, the evidence and the record's length kept |
+| `conflict_no_header_fails_closed` | `conflict_no_header_fails_closed` | an unanswered competitor keeps `conflicted`, `Reask::Recheck`, the mark as it was, and a fault |
+| `verdict_named_never_leaves` | `verdict_named_never_leaves` | a standing named competitor keeps `conflicted` under every recheck and chain row |
+| `rootGone_iff` | `rootGone_iff`, `markGone_gone` | a recheck marks a competitor gone exactly when it was or a header at its height has another root; order, txids and proofs kept |
+| `rootGone_iff_competitor_stale` | `rootGone_iff_competitor_stale` | the competitor's own state, `mined` on the record's proof, reads `stale` at a recheck exactly when ours marks it gone (both occur) |
+| `conflict_reorg_exact` | `conflict_reorg_exact` | a reorg at each fork height 0 to 7 returns exactly when a standing competitor with a proof is at or above it and all are gone |
+| `conflict_reorg_spares_below` | `conflict_reorg_spares_below` | a reorg above every standing competitor leaves the state as it is |
+| `conflict_tip_unmarked` | `conflict_tip_unmarked` | a tip on an unmarked `conflicted` word leaves it as it is |
+| `onChainConflict_keeps` | `onChainConflict_keeps` | the feed on `conflicted` keeps the evidence, the txid and the measure |
+| `conflicted_exits` | `conflicted_exits` | a door step leaving `conflicted` is the own proof (to `mined` at its height), `rejected`, or a return to `leaveWord prior` with all gone (each occurs) |
+| `hint_never_moves_conflicted` | `hint_never_moves_conflicted` | no hint status moves a `conflicted` word |
+| `handed_written_cases` | `handed_written_cases` | a door step writes a fresh `handed` by a hand-over or by a return from `conflicted` with prior `handed`, with its list (both occur) |
+| `evidenced_runRecheck` | `evidenced_runRecheck` | along the door, a `mined` word holds a checked proof at its height whose header carries its root |
+| `mined_rests_on_its_leaf` | `mined_rests_on_its_leaf` | along the door from the birth, a `mined` word's proof is of the tracked txid |
+| `competitor_is_another` | `competitor_is_another` | in either machine, a competitor's proof of the tracked txid is `TxidMismatch`, the state as it was but `ProofFailed` at its height |
+| `returned_then_mined` | `returned_then_mined` | from every state of the door, the own proof under a header carrying it writes `mined` at its height; the crate's length rule beside it (no subject of 64 bytes, no stated lie) |
+| `conflictReads_le` | `conflictReads_le` | a recheck of `conflicted` reads one header a standing competitor with a proof, no more than the record holds; a tip on an unmarked word reads none |
+| `reorg_touches_only_the_recheck_sets` | `reorg_touches_only_the_recheck_sets` | over `Tracker::on_chain` with the door and up to seven tracked states, a reorg leaves untouched every state neither selection names |
+| `conflictReask_only` | `conflictReask_only`, `conflictReask_bounded` | the reorg's updates are exactly the `mined` at or above and the `conflicted` with a standing competitor at or above, each once, no more than tracked |
+| `a_competitors_length_is_its_own` | none: the crate's own (the length rule's K4 scope, ahead of the Lean) | a competitor's step never moves the tracked measure, 64 included; a checked competitor enters the record at its own 191 |
+| `no_run_lists_an_id_whose_only_entry_is_gone` | none: the crate's own (the decoder's third shape, left as it is) | along every run from the birth, every id of a `conflicted` list stands on a non-empty record |
+| `conflicted_from_handed_keeps_its_list` | none: the crate's own (the ground of the decoder's refusal below) | along every run of either machine, `conflicted` with prior `handed` holds a non-empty list |
+
+The plan named 22 properties, counting `conflictReask_only` with `conflictReask_bounded` and leaving `conflictReads_le` beside them; here they are 23 and the bounded statement rides `conflictReask_only`.
+
+**Over the latch alone**: `same_evidence_same_word` (`tests/properties.rs`) runs over the latch alone, since theorem (iv) is a statement of `step` and the Lean's `sameViewOtherRecord` shows equal views part over the door: two hosts agree on the word under the door only where they hold the same record of the conflict. Its three companions run each trace under both machines, with the two competitors; `tests/compact.rs`'s generator runs each step under either machine; `tests/scenarios.rs` runs the three scenarios of record under both and compares the states step by step.
+
+**The goldens and the refusals**, `tests/compact_golden.rs`, on the layout the record rides at version 2 (no prerelease reads version 2 yet, so no version 3), each spelled from field pieces:
+
+| golden | the state | the record and the fields beside it |
+|---|---|---|
+| `conflicted_with_a_checked_competitor` | built, an acceptance from "arc", X's proof at 10 | `01`, X's id, its length `01 bf01`, its checked proof, `00`; prior `01 02`; the tracked transaction's field `00` |
+| `conflicted_from_handed` | measured at 65 bytes, handed to "arc" at 5, X's proof | the instance `01 03617263 05` kept; X at `01 bf01`; prior `01 09`; the tracked field `01 41` |
+| `conflicted_named_by_a_node` | built, a verdict naming X | X's id, `00 00 00` (no length, no proof, standing); prior `01 01` |
+| `returned_with_the_record_marked` | the first, X's root moved, the reorg at 10 under the door | word `02`; re-ask `01 08 01` and X's id; X at `01 bf01` marked `01`; prior `01 02` |
+
+`record_refusals`: a checked proof with no length, a competitor's length of 64, a prior word `mined` and one `conflicted`, a length beside no proof, a named competitor marked gone, a competitor that is the tracked transaction, one whose proof is another's, and `conflicted` from `handed` with no instance; and the record with no prior word read back whole. `a_record_with_no_prior_word_is_written_by_a_run_and_restores`: the published version 1 `conflicted` row, a competitor joined, its bytes restored equal.
+
+**Issue 57's rows of the earlier change.** The decoder now refuses `conflicted` whose prior word is `handed` with no instance (`Malformed("conflicted from handed with no instance")`), whose return would give `handed` with none; `conflicted_from_handed_keeps_its_list` says no run writes it. A record with no prior word is read, pinned by the run above. A list naming an id whose only entry is gone is left to the decoder as it is, and `no_run_lists_an_id_whose_only_entry_is_gone` says no run writes it. The property `a_conflicted_word_and_its_record_name_the_same_competitors` read its flag from the same step it checked; it now reads the row's conflict before the step, asserts a return of a later conflict occurs, and fails when the named join is removed (below). The named join and the door's selection keep their ids in a set; behaviour unchanged.
+
+[X] Eight faults planted in the arms the door added, one at a time and reverted after (`git diff origin/beta -- src` at the end holds the two source changes above alone), the full suite run each time; each fails some of this change's tests:
+
+| the fault | this change's tests that failed | others |
+|---|---|---|
+| the return when one competitor still stands (`standing.len() <= 1`) | `conflict_no_header_fails_closed`, `conflict_reorg_exact`, `conflicted_exits`, `recheckConflict_leaves_iff`, `verdict_named_never_leaves`, `rows_of_record_recheck`, `a_conflicted_word_and_its_record_name_the_same_competitors` | five of the earlier change |
+| the prior word read without the cap of `seen` | `conflict_leaves_to_prior`, `rows_of_record_recheck` | two |
+| the self refusal removed | `competitor_is_another` | one |
+| a verdict-named competitor marked gone at a recheck | `conflict_reorg_exact`, `conflicted_exits`, `recheckConflict_leaves_iff`, `rootGone_iff`, `verdict_named_never_leaves`, `rows_of_record_recheck`, `a_conflicted_word_and_its_record_name_the_same_competitors`, `compact_round_trip_over_256_random_states`, `every_proper_prefix_is_truncated_and_a_suffix_is_trailing` | four |
+| the record dropped on a hint | `hint_changes_no_chain_word`, `no_run_lists_an_id_whose_only_entry_is_gone`, `a_conflicted_word_and_its_record_name_the_same_competitors` | none |
+| the named join removed | `a_conflicted_word_and_its_record_name_the_same_competitors` | one |
+| the decoder's new refusal removed | `record_refusals` | none |
+| a competitor's length read as the tracked transaction's measure | `a_competitors_length_is_its_own`, `conflicted_from_handed`, `compact_round_trip_over_256_random_states`, `every_proper_prefix_is_truncated_and_a_suffix_is_trailing` | eleven of the length rule's |
+
+The self refusal removed is caught by a property and not by the row `self_competitor_refused`: the tracked transaction of the file has no bytes, so its proof offered as a competitor's is refused by the length rule as well (`Unmeasured`, with the same re-ask), and the row, which judges the state, cannot tell the two refusals apart.
+
+Not mirrored here, each a host's: the wallet over the door (`settleR`, `relock`, `ReturnSettles`, `returnBreaksFree`), the current depth of a kept competitor's proof against the tip (for the keeper to rule), and theorem (iv) over the door, which the Lean does not state.
