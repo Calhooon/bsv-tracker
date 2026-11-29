@@ -292,8 +292,10 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
             } else {
                 subject.state()
             };
-            let row_word = from_row.then(|| s.word().clone());
-            let mut untouched = row_word.clone();
+            let mut untouched = from_row.then(|| s.word().clone());
+            // Whether the row's own conflict has ended by another door (the
+            // subject's proof): a later conflict has its own record and may return.
+            let mut left = false;
             let mut h = TestHeaders::default();
             word_and_record_agree(&s, untouched.as_ref())?;
             for (code, height, n, hint) in trace {
@@ -304,8 +306,16 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
                 if empty_before && !s.rivals().is_empty() {
                     joined.set(joined.get() + 1);
                 }
+                if !matches!(s.word(), Word::Conflicted { .. }) {
+                    left = true;
+                }
                 if !s.rivals().is_empty() || !matches!(s.word(), Word::Conflicted { .. }) {
                     untouched = None;
+                }
+                // The row's own competitors never leave: a return is of a
+                // later conflict, begun after the row's ended by another door.
+                if from_row && matches!(s.reask(), Some(Reask::CompetitorGone { .. })) {
+                    prop_assert!(left);
                 }
                 word_and_record_agree(&s, untouched.as_ref())?;
                 if hint % 11 == 4 {
@@ -320,6 +330,8 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
                         let door = params().with_recheck_conflicted(true);
                         let _ = s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(at))));
                         if from_row && matches!(s.reask(), Some(Reask::CompetitorGone { .. })) {
+                            // The row's own competitors never leave.
+                            prop_assert!(left);
                             returned_from_a_row.set(returned_from_a_row.get() + 1);
                         }
                         word_and_record_agree(&s, untouched.as_ref())?;
