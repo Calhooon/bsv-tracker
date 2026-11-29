@@ -653,3 +653,202 @@ fn version_2_is_version_1_with_four_empty_fields() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The word `handed` (for #56)
+// ---------------------------------------------------------------------------
+
+/// The opening of every `handed` golden: version `02`, the txid `hash(1)` in
+/// its raw form (`00` and 32 bytes).
+fn opening() -> String {
+    format!("0200{}", hash(1))
+}
+
+fn hand_over(instance: &str, at: u64) -> Input {
+    Input::Host(HostAction::HandOver {
+        instance: instance.into(),
+        at,
+    })
+}
+
+fn handed_to_one_with_reannounce_state() -> State {
+    let h = TestHeaders::default();
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, hand_over("arc", 5));
+    // The age threshold is 60: the oldest hand-over at 5 is due at 65.
+    step(&mut s, &h, Input::Host(HostAction::Tick(65)));
+    assert_eq!(s.word(), &Word::Handed);
+    assert_eq!(s.reask(), Some(&Reask::Reannounce));
+    s
+}
+
+/// A `handed` word with one instance and the re-announce due: word tag `09`,
+/// no evidence, not suspect, no hint, no last hint time, the re-ask `01 07`,
+/// one instance (`03` "arc", at `05`), no competitor, no prior word, no
+/// measured length.
+#[test]
+fn handed_to_one_with_reannounce() {
+    golden(
+        "handed to one with reannounce",
+        &handed_to_one_with_reannounce_state(),
+        &format!("{}09000000000107010361726305000000", opening()),
+    );
+}
+
+fn handed_to_two_one_renewed_state() -> State {
+    let h = TestHeaders::default();
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, hand_over("arc", 5));
+    step(&mut s, &h, hand_over("taal", 6));
+    step(&mut s, &h, hand_over("arc", 9));
+    assert_eq!(
+        s.handed_to(),
+        &[HandedTo::new("arc", 9), HandedTo::new("taal", 6)]
+    );
+    s
+}
+
+/// Two instances, the earlier renewed in its place: "arc" at `09`, then
+/// "taal" (`04 7461616c`) at `06`; no re-ask.
+#[test]
+fn handed_to_two_one_renewed() {
+    golden(
+        "handed to two, one renewed",
+        &handed_to_two_one_renewed_state(),
+        &format!("{}090000000000020361726309047461616c06000000", opening()),
+    );
+}
+
+fn built_after_discharge_state() -> State {
+    let h = TestHeaders::default();
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, hand_over("arc", 5));
+    step(
+        &mut s,
+        &h,
+        Input::Host(HostAction::Discharge {
+            instance: "arc".into(),
+        }),
+    );
+    assert_eq!(s.word(), &Word::Built);
+    s
+}
+
+/// A discharge leaves no trace: the bytes are `built_with_spend`'s state's
+/// without its re-ask, a state that was only ever built.
+#[test]
+fn built_after_discharge() {
+    let s = built_after_discharge_state();
+    golden(
+        "built after discharge",
+        &s,
+        &format!("{}01000000000000000000", opening()),
+    );
+    let mut built = State::new(hash(1));
+    step(
+        &mut built,
+        &TestHeaders::default(),
+        Input::Host(HostAction::Build),
+    );
+    assert_eq!(s.to_compact(), built.to_compact());
+    assert_eq!(s, built);
+}
+
+fn refused(name: &str, bytes: &str, why: CompactError) {
+    assert_eq!(State::from_compact(&unhex(bytes)), Err(why), "{name}");
+}
+
+/// #56's refusals, each spelled as bytes beside the golden it departs from:
+/// each byte string the encoder never writes, the length's byte at its end.
+#[test]
+fn handed_refusals() {
+    let malformed = CompactError::Malformed;
+    let one = hex(&handed_to_one_with_reannounce_state().to_compact());
+    let two = hex(&handed_to_two_one_renewed_state().to_compact());
+    let o = opening();
+    assert_eq!(one, format!("{o}09000000000107010361726305000000"));
+    // Under version 1, word tag 9 and re-ask tag 7 do not exist.
+    let v1 = format!("01{}", &o[2..]);
+    refused(
+        "version 1, word tag 9",
+        &format!("{v1}090000000000"),
+        malformed("word tag"),
+    );
+    refused(
+        "version 1, re-ask tag 7",
+        &format!("{v1}00000000000107"),
+        malformed("re-ask tag"),
+    );
+    // Re-ask tag 8 is not read by this release.
+    refused(
+        "re-ask tag 8",
+        &format!("{o}09000000000108010361726305000000"),
+        malformed("re-ask tag"),
+    );
+    // A handed word with no instance.
+    refused(
+        "handed with no instance",
+        &format!("{o}0900000000010700000000"),
+        malformed("handed word with no instance"),
+    );
+    // An instance named twice: "arc" at 9, then "arc" at 6.
+    assert!(two.contains("047461616c06"));
+    refused(
+        "an instance named twice",
+        &two.replace("047461616c06", "0361726306"),
+        malformed("instance named twice"),
+    );
+    // Instances beside a word that holds none: the one instance under every
+    // other word tag that carries no payload, and under `rejected` with an
+    // empty reason.
+    for tag in ["00", "01", "02", "03", "05", "08", "0600"] {
+        refused(
+            &format!("an instance beside word tag {tag}"),
+            &format!("{o}{tag}000000000107010361726305000000"),
+            malformed("instances beside a word that holds none"),
+        );
+    }
+    // The record of competitors and the prior word are empty in this release.
+    refused(
+        "a competitor",
+        &format!("{o}09000000000107010361726305010000"),
+        malformed("competitors"),
+    );
+    refused(
+        "a prior word",
+        &format!("{o}09000000000107010361726305000100"),
+        malformed("prior word"),
+    );
+    // The length's byte is the last: without it the bytes end inside a field.
+    refused(
+        "no length field",
+        &format!("{o}090000000001070103617263050000"),
+        CompactError::Truncated,
+    );
+}
+
+/// One instance written into each of the ten states of record (each of them
+/// holds none) is refused beside every word but `conflicted`, which keeps
+/// a list for its return, and there it restores.
+#[test]
+fn an_instance_beside_each_word_of_record() {
+    for (name, build, _) in VERSION_1 {
+        let s = build();
+        let bytes = hex(&s.to_compact());
+        // The instances, the competitors, the prior word and the length.
+        assert!(bytes.ends_with("00000000"), "{name}");
+        let (head, tail) = bytes.split_at(bytes.len() - 8);
+        let with = format!("{head}010361726305{}", &tail[2..]);
+        if matches!(s.word(), Word::Conflicted { .. }) {
+            let restored = State::from_compact(&unhex(&with)).unwrap();
+            assert_eq!(restored.handed_to(), &[HandedTo::new("arc", 5)], "{name}");
+            assert_eq!(hex(&restored.to_compact()), with, "{name}");
+        } else {
+            refused(
+                name,
+                &with,
+                CompactError::Malformed("instances beside a word that holds none"),
+            );
+        }
+    }
+}
