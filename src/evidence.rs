@@ -61,7 +61,7 @@ pub(crate) fn digest(tx_bytes: &[u8]) -> (TxId, u64) {
 /// outside this crate names the faults it reads and carries a wildcard arm.
 /// A fault a host does not name still means "not `mined`", so the wildcard
 /// arm is safe here, where [`Word`](crate::Word) stays exhaustive on purpose.
-/// A match over the five faults of 0.9.0-beta.11 no longer compiles.
+/// A match over the five faults of 0.9.0-beta.10 no longer compiles.
 ///
 /// ```compile_fail,E0004
 /// use bsv_tracker::CheckError;
