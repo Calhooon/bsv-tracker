@@ -1,19 +1,24 @@
 //! The tracker machine's rows of record: `tests/vectors/tracker/rows_of_record.json`,
 //! each row one `#guard` of bsv-stack-lean's `lean/Tracker.lean` (the file's
-//! `source` names the commit and the namespace), replayed through the crate's
+//! `source` names the commit and the namespaces), replayed through the crate's
 //! public items. No row is a journal row.
 //!
-//! A row names the machine it runs under, a start, a trace of inputs each
-//! under named headers, and what the `#guard` asserts of the state after the
-//! last input: its word, its list of instances, its re-ask, its equality with
-//! another trace's state, or the spend guard's answer. The tracked
+//! A row names its group (the word `handed`, the record and the door, the
+//! leaf rows, or the crate's own), the machine it runs under (`step`, the
+//! latch, or `recheck`, the machine with the door), a start, a trace of
+//! inputs each under named headers and through a named machine, and what the
+//! `#guard` asserts of the state after the last input. The tracked
 //! transaction is a txid nobody has bytes for, so its own proof is stated
 //! (`common::proof`); a competitor's proof is built from the competitor's own
-//! bytes (`common::competitor`), and its id is the hash of those bytes. A
-//! root named in the headers is the root of the file's proof that names it.
+//! bytes, and its id is the hash of those bytes. A root named in the headers
+//! is the root of the file's proof that names it.
+//!
+//! The Lean's machine answers no error: a step's error is the crate's word
+//! beside the state, and the row judges the state. A row of the word names
+//! none, so there an error is a divergence.
 //!
 //! A row the crate's public items cannot spell is listed by name with its
-//! reason in `UNSPELLABLE` and printed; none of the rows of the word is.
+//! reason in `UNSPELLABLE` and printed.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(
@@ -23,26 +28,39 @@
     clippy::panic
 )]
 mod common;
+use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
 use bsv_tracker::doubts::{self, AppRule, Doubts};
 use bsv_tracker::*;
 use common::*;
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const ROWS_OF_RECORD: &str = include_str!("vectors/tracker/rows_of_record.json");
 
 /// The rows the crate's public items cannot spell, by name, with the reason.
-/// The rows of the word hold none.
-const UNSPELLABLE: [(&str, &str); 0] = [];
+const UNSPELLABLE: [(&str, &str); 1] = [(
+    "leaf.4",
+    "a competitor named C offered X's proof: the crate names a competitor by its proof's own txid \
+     (Evidence::Competitor(Proof)), so a proof of another leaf cannot be offered for C",
+)];
 
-/// The sibling every proof of the file is built with: one level, so a proof's
-/// root is fixed by its txid and its height.
+/// The sibling every proof of the file is built with, but the two of a root
+/// two leaves share: one level, so a proof's root is fixed by its txid and
+/// its height.
 const SIBLING: u64 = 1_000;
 
-/// The source's `P`: `ageThreshold := 10, spendDepth := 1`.
-fn machine(name: &str) -> Params {
+/// A machine of the file under its parameters: the source's `P`
+/// (`ageThreshold := 10, spendDepth := 1`) or `LeafRows`' `⟨0, 1⟩`.
+fn machine(name: &str, params: &str) -> Params {
+    let p = match params {
+        "P" => Params::new(10, 1),
+        "P0" => Params::new(0, 1),
+        other => panic!("parameters this test does not know: {other}"),
+    };
     match name {
-        "step" => Params::new(10, 1),
+        "step" => p,
+        "recheck" => p.with_recheck_conflicted(true),
         other => panic!("a machine this test does not know: {other}"),
     }
 }
@@ -59,9 +77,20 @@ fn text(value: &Value) -> &str {
     value.as_str().expect("a string")
 }
 
-/// The file's names: the tracked transaction and the competitors.
+/// A block's hash: `hash(n)`, `n` its name's bytes read big-endian.
+fn block_hash(name: &str) -> String {
+    assert!(
+        name.len() <= 8,
+        "{name}: a block name of at most eight bytes"
+    );
+    hash(name.bytes().fold(0u64, |n, b| (n << 8) | u64::from(b)))
+}
+
+/// The file's names: the tracked transaction and the competitors, and the
+/// roots two leaves share (`root-B`: T at offset 0, X at 1).
 struct Names {
     tracked: String,
+    shared: BTreeMap<String, [String; 2]>,
 }
 
 impl Names {
@@ -72,6 +101,34 @@ impl Names {
             _ => txid_of(&tx_bytes(competitor_n(name), 191)),
         }
     }
+
+    /// The proof of `leaf` at `height` under the root named `root`: the
+    /// tracked transaction's stated, a competitor's built from its bytes.
+    fn proof(&self, leaf: &str, height: u32, root: &str) -> Proof {
+        let id = self.id(leaf);
+        let path = match self.shared.get(root) {
+            Some(pair) => {
+                let at = pair
+                    .iter()
+                    .position(|n| n == leaf)
+                    .expect("a leaf of the root") as u64;
+                let other = self.id(&pair[1 - at as usize]);
+                MerklePath::new(
+                    height,
+                    vec![vec![
+                        MerklePathLeaf::new_txid(at, id.clone()),
+                        MerklePathLeaf::new(1 - at, other),
+                    ]],
+                )
+                .unwrap()
+            }
+            None => path_of(&id, height, SIBLING),
+        };
+        match leaf {
+            "T" => Proof::with_stated_len(&id, STATED_LEN, path).unwrap(),
+            c => Proof::new(&tx_bytes(competitor_n(c), 191), path).unwrap(),
+        }
+    }
 }
 
 /// A competitor's bytes are `tx_bytes(n, 191)`, `n` by its name.
@@ -79,44 +136,86 @@ fn competitor_n(name: &str) -> u64 {
     match name {
         "X" => 2,
         "Z" => 3,
+        "V" => 4,
+        "C" => 5,
         other => panic!("a competitor this test does not know: {other}"),
     }
 }
 
-/// The proof a row's input names, through the tests' shared helpers: the
-/// tracked transaction's own proof stated, a competitor's from its bytes.
-/// `None` when its leaf is not the name it is offered for.
-fn proof_of_name(names: &Names, name: &str, height: u32, leaf: &str) -> Option<Proof> {
-    if leaf != name {
-        return None;
+/// Every input of every trace of the file, the rows' and those they compare
+/// with.
+fn every_input(file: &Value) -> Vec<Value> {
+    fn trace(t: &Value, out: &mut Vec<Value>) {
+        for step in t.as_array().unwrap() {
+            out.push(step[1].clone());
+        }
     }
-    Some(match name {
-        "T" => proof(&names.tracked, height, SIBLING),
-        c => competitor(competitor_n(c), height, SIBLING),
-    })
+    let mut out = vec![];
+    for row in file["rows"].as_array().unwrap() {
+        trace(&row["trace"], &mut out);
+        for (k, v) in row["expect"].as_object().unwrap() {
+            match k.as_str() {
+                "state_equals" | "evidence_equals" | "view_equals" | "view_differs" => {
+                    trace(v, &mut out);
+                }
+                "state_with_reask" => trace(&v["trace"], &mut out),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The proofs the file names, `(leaf, height, root)`.
+fn named_proofs(file: &Value) -> Vec<(String, u32, String)> {
+    every_input(file)
+        .iter()
+        .filter_map(|input| {
+            let a = input.as_array().unwrap();
+            match text(&a[0]) {
+                "proof" => Some((
+                    text(&a[3]).to_owned(),
+                    height(&a[1]),
+                    text(&a[2]).to_owned(),
+                )),
+                "competitor" => Some((
+                    text(&a[4]).to_owned(),
+                    height(&a[2]),
+                    text(&a[3]).to_owned(),
+                )),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn names(file: &Value) -> Names {
+    let mut leaves: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (leaf, _, root) in named_proofs(file) {
+        leaves.entry(root).or_default().insert(leaf);
+    }
+    let shared = leaves
+        .into_iter()
+        .filter(|(_, l)| l.len() == 2)
+        .map(|(root, l)| {
+            let mut it = l.into_iter();
+            (root, [it.next().unwrap(), it.next().unwrap()])
+        })
+        .collect();
+    Names {
+        tracked: hash(1),
+        shared,
+    }
 }
 
 /// Every named root: the root of the file's proof that names it, else (a
 /// root no proof reduces to) a value no proof of the file computes.
 fn roots(file: &Value, names: &Names) -> BTreeMap<String, String> {
     let mut roots: BTreeMap<String, String> = BTreeMap::new();
-    for row in file["rows"].as_array().unwrap() {
-        for step in row["trace"].as_array().unwrap() {
-            let input = step[1].as_array().unwrap();
-            let (name, h, root, leaf) = match text(&input[0]) {
-                "proof" => ("T", &input[1], &input[2], &input[3]),
-                "competitor" => (text(&input[1]), &input[2], &input[3], &input[4]),
-                _ => continue,
-            };
-            let Some(p) = proof_of_name(names, name, height(h), text(leaf)) else {
-                continue;
-            };
-            let computed = p.root().unwrap();
-            let held = roots
-                .entry(text(root).to_owned())
-                .or_insert(computed.clone());
-            assert_eq!(held, &computed, "{}: one name, two roots", text(root));
-        }
+    for (leaf, h, root) in named_proofs(file) {
+        let computed = names.proof(&leaf, h, &root).root().unwrap();
+        let held = roots.entry(root.clone()).or_insert(computed.clone());
+        assert_eq!(held, &computed, "{root}: one name, two roots");
     }
     for (n, name) in file["roots"].as_object().unwrap().keys().enumerate() {
         roots
@@ -128,7 +227,6 @@ fn roots(file: &Value, names: &Names) -> BTreeMap<String, String> {
 
 /// The named headers: each height's block (its name's hash) and its root.
 fn headers(file: &Value, roots: &BTreeMap<String, String>) -> BTreeMap<String, TestHeaders> {
-    let mut blocks: BTreeMap<String, u64> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for (name, spec) in file["headers"].as_object().unwrap() {
         let mut h = TestHeaders {
@@ -136,12 +234,10 @@ fn headers(file: &Value, roots: &BTreeMap<String, String>) -> BTreeMap<String, T
             ..TestHeaders::default()
         };
         for entry in spec["at"].as_array().unwrap() {
-            let next = 7_000 + blocks.len() as u64;
-            let block = *blocks.entry(text(&entry[1]).to_owned()).or_insert(next);
             h.headers.insert(
                 height(&entry[0]),
                 Header {
-                    hash: hash(block),
+                    hash: block_hash(text(&entry[1])),
                     merkle_root: roots[text(&entry[2])].clone(),
                 },
             );
@@ -174,15 +270,19 @@ fn status(names: &Names, value: &Value, source: &str) -> HintStatus {
             height: height(payload),
         },
         "doubleSpend" => HintStatus::DoubleSpend {
-            competitors: payload
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|c| names.id(text(c)))
-                .collect(),
+            competitors: ids(names, payload),
         },
         other => panic!("a hint status this test does not know: {other}"),
     }
+}
+
+fn ids(names: &Names, value: &Value) -> Vec<TxId> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| names.id(text(c)))
+        .collect()
 }
 
 fn hint_of(names: &Names, value: &[Value]) -> Hint {
@@ -190,10 +290,19 @@ fn hint_of(names: &Names, value: &[Value]) -> Hint {
     Hint::new(source, status(names, &value[1], source), num(&value[2]))
 }
 
+/// A chain event's header of a named block at `height`.
+fn block_at(name: &str, height: u32) -> EventHeader {
+    EventHeader {
+        hash: block_hash(name),
+        ..event_header(height, 0)
+    }
+}
+
 /// One input of a row, or `Err` naming why the crate cannot spell it.
 fn input(names: &Names, value: &Value) -> Result<Input, String> {
     let a = value.as_array().expect("an input is an array");
     let host = |action| Ok(Input::Host(action));
+    let chain = |event| Ok(Input::Evidence(Evidence::Chain(event)));
     match text(&a[0]) {
         "build" => host(HostAction::Build),
         "abandon" => host(HostAction::Abandon),
@@ -207,14 +316,19 @@ fn input(names: &Names, value: &Value) -> Result<Input, String> {
             instance: text(&a[1]).to_owned(),
         }),
         "hint" => Ok(Input::Hint(hint_of(names, &a[1..]))),
-        "proof" => proof_of_name(names, "T", height(&a[1]), text(&a[3]))
-            .map(|p| Input::Evidence(Evidence::Proof(p)))
-            .ok_or_else(|| format!("a proof of another leaf than the tracked: {value}")),
-        "competitor" => proof_of_name(names, text(&a[1]), height(&a[2]), text(&a[4]))
-            .map(|p| Input::Evidence(Evidence::Competitor(p)))
-            .ok_or_else(|| {
-                format!("a competitor named with another leaf's proof: the crate names a competitor by its proof's own txid: {value}")
-            }),
+        "proof" => Ok(Input::Evidence(Evidence::Proof(names.proof(
+            text(&a[3]),
+            height(&a[1]),
+            text(&a[2]),
+        )))),
+        "competitor" if text(&a[1]) != text(&a[4]) => Err(format!(
+            "a competitor named with another leaf's proof: the crate names a competitor by its proof's own txid: {value}"
+        )),
+        "competitor" => Ok(Input::Evidence(Evidence::Competitor(names.proof(
+            text(&a[4]),
+            height(&a[2]),
+            text(&a[3]),
+        )))),
         "verdict" => {
             let (kind, payload) = a[1].as_object().unwrap().iter().next().unwrap();
             Ok(Input::Evidence(Evidence::Verdict(match kind.as_str() {
@@ -222,16 +336,48 @@ fn input(names: &Names, value: &Value) -> Result<Input, String> {
                     reason: text(payload).to_owned(),
                 },
                 "conflicted" => NodeVerdict::Conflicted {
-                    competitors: payload
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|c| names.id(text(c)))
-                        .collect(),
+                    competitors: ids(names, payload),
                 },
                 other => panic!("a verdict this test does not know: {other}"),
             })))
         }
+        "reorg" => {
+            let fh = height(&a[1]);
+            chain(ChainEvent::Reorg {
+                fork_height: fh,
+                depth: u32::try_from(num(&a[2])).unwrap(),
+                deactivated_headers: a[3]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| block_at(text(b), fh))
+                    .collect(),
+                new_tip: block_at(text(&a[4]), fh + 1),
+            })
+        }
+        "tip" => {
+            let h = height(&a[1]);
+            let header = block_at(text(&a[2]), h);
+            chain(ChainEvent::Tip {
+                height: h,
+                hash: header.hash.clone(),
+                time: header.time,
+                header,
+            })
+        }
+        "fork" => {
+            let h = height(&a[1]);
+            let tips = a[2].as_array().unwrap();
+            chain(ChainEvent::Fork {
+                height: h,
+                competing_tips: [block_at(text(&tips[0]), h), block_at(text(&tips[1]), h)],
+                depth: u32::try_from(num(&a[3])).unwrap(),
+            })
+        }
+        "invalidated" => chain(ChainEvent::Invalidated {
+            block_hash: block_hash(text(&a[1])),
+        }),
+        "recheck" => Ok(Input::Evidence(Evidence::Recheck)),
         other => panic!("an input this test does not know: {other}"),
     }
 }
@@ -255,14 +401,18 @@ fn word(names: &Names, value: &Value) -> Word {
             reason: text(payload).to_owned(),
         },
         "conflicted" => Word::Conflicted {
-            competitors: payload
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|c| names.id(text(c)))
-                .collect(),
+            competitors: ids(names, payload),
         },
         other => panic!("a word this test does not know: {other}"),
+    }
+}
+
+/// A word of the file against the state's: `{"mined": h}` is any `Mined`
+/// word at `h`, the proof's own readers judged by the rows that name it.
+fn word_is(names: &Names, w: &Word, want: &Value) -> bool {
+    match want.get("mined") {
+        Some(h) => matches!(w, Word::Mined(m) if m.height() == height(h)),
+        None => *w == word(names, want),
     }
 }
 
@@ -280,6 +430,15 @@ fn reask(names: &Names, value: &Value) -> Option<Reask> {
             (k, payload) if k == "hint" => {
                 Some(Reask::Hint(hint_of(names, payload.as_array().unwrap())))
             }
+            (k, payload) if k == "competitorGone" => Some(Reask::CompetitorGone {
+                competitors: ids(names, payload),
+            }),
+            (k, payload) if k == "fork" => Some(Reask::Fork {
+                height: height(payload),
+            }),
+            (k, payload) if k == "proofFailed" => Some(Reask::ProofFailed {
+                height: height(payload),
+            }),
             (k, _) => panic!("a re-ask this test does not know: {k}"),
         },
         other => panic!("a re-ask this test does not know: {other}"),
@@ -308,76 +467,233 @@ fn rule(value: &Value) -> Option<AppRule> {
     Some(AppRule::new(text(&value["name"]), allows))
 }
 
-/// The run of a trace from the tracked transaction's birth. A step's error
-/// is a divergence: no row of the word answers one.
-fn run(
-    names: &Names,
-    headers: &BTreeMap<String, TestHeaders>,
-    params: &Params,
-    trace: &Value,
-) -> Result<State, String> {
-    let mut s = State::new(&names.tracked);
-    for step in trace.as_array().unwrap() {
-        let h = &headers[text(&step[0])];
-        let i = input(names, &step[1])?;
-        s.step(params, h, i.clone())
-            .map_err(|e| format!("the step {i:?} answered {e:?}"))?;
-    }
-    Ok(s)
+/// Headers that count the reads asked of them.
+struct Counting<'a> {
+    inner: &'a TestHeaders,
+    reads: Cell<u32>,
 }
 
-/// What a row expects, against the state after its trace: `Err` names the
-/// divergence.
-fn judge(
-    names: &Names,
-    headers: &BTreeMap<String, TestHeaders>,
-    params: &Params,
-    s: &State,
-    expect: &Value,
-) -> Result<(), String> {
-    let expect = expect.as_object().unwrap();
-    assert_eq!(expect.len(), 1, "a row asserts one thing");
-    let (what, want) = expect.iter().next().unwrap();
-    let ok = match what.as_str() {
-        "word" => *s.word() == word(names, want),
-        "handed_to" => {
-            let list: Vec<HandedTo> = want
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| HandedTo::new(text(&p[0]), num(&p[1])))
-                .collect();
-            s.handed_to() == list.as_slice()
-        }
-        "reask" => s.reask() == reask(names, want).as_ref(),
-        "state_equals" => *s == run(names, headers, params, want)?,
-        "spendable" => {
-            let h = &headers[text(&want["headers"])];
-            let ds = Doubts::cold(h.tip);
-            let rule = rule(&want["rule"]);
-            let answer = doubts::spendable_eff(params, h, &ds, rule.as_ref(), s);
-            answer == Ok(want["answer"].as_bool().unwrap())
-        }
-        other => panic!("an assertion this test does not know: {other}"),
-    };
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("{what}: expected {want}, the state {s:?}"))
+impl Headers for Counting<'_> {
+    fn header_at(&self, height: u32) -> Result<Option<Header>, HeaderError> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.header_at(height)
+    }
+    fn tip_height(&self) -> Result<u32, HeaderError> {
+        self.inner.tip_height()
     }
 }
 
-/// Every row the file runs under `machine`: `(rows, divergences, unspellable)`.
-fn replay(machine_name: &str) -> (usize, Vec<String>, Vec<String>) {
+/// How a replay runs a row: each input through the machine the file names,
+/// or every input through the door (`Door`), where the Lean's
+/// `stepRecheck_eq_step` states the two machines agree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    AsWritten,
+    Door,
+}
+
+/// What the replay of one trace gives.
+enum Ran {
+    /// The state, and the crate's errors along the trace.
+    State(State, Vec<String>),
+    /// Under `Mode::Door`, a step outside `stepRecheck_eq_step`'s premise:
+    /// a `conflicted` word met a chain event or a recheck.
+    Uncovered(String),
+}
+
+/// The context of a replay.
+struct Ctx<'a> {
+    names: &'a Names,
+    headers: &'a BTreeMap<String, TestHeaders>,
+    roots: &'a BTreeMap<String, String>,
+    params: &'a str,
+    machine: &'a str,
+    mode: Mode,
+}
+
+impl Ctx<'_> {
+    /// The run of a trace from the tracked transaction's birth.
+    fn run(&self, trace: &Value) -> Result<Ran, String> {
+        let mut s = State::new(&self.names.tracked);
+        let mut errors = vec![];
+        for step in trace.as_array().unwrap() {
+            let h = &self.headers[text(&step[0])];
+            let i = input(self.names, &step[1])?;
+            let m = step.get(2).map_or(self.machine, text);
+            let params = match self.mode {
+                Mode::AsWritten => machine(m, self.params),
+                Mode::Door => {
+                    let door_takes =
+                        matches!(i, Input::Evidence(Evidence::Chain(_) | Evidence::Recheck));
+                    if matches!(s.word(), Word::Conflicted { .. }) && door_takes {
+                        return Ok(Ran::Uncovered(format!(
+                            "a conflicted word meets {}",
+                            step[1]
+                        )));
+                    }
+                    machine("recheck", self.params)
+                }
+            };
+            if let Err(e) = s.step(&params, h, i.clone()) {
+                errors.push(format!("the step {} answered {e:?}", step[1]));
+            }
+        }
+        Ok(Ran::State(s, errors))
+    }
+
+    /// What a row expects, against the state after its trace: `Ok(false)`
+    /// when a compared trace is uncovered, `Err` the divergence.
+    fn judge(&self, s: &State, expect: &Value) -> Result<bool, String> {
+        let names = self.names;
+        let expect = expect.as_object().unwrap();
+        assert_eq!(expect.len(), 1, "a row asserts one thing");
+        let (what, want) = expect.iter().next().unwrap();
+        let other = |trace: &Value| -> Result<Option<State>, String> {
+            match self.run(trace)? {
+                Ran::State(t, _) => Ok(Some(t)),
+                Ran::Uncovered(_) => Ok(None),
+            }
+        };
+        let view = |s: &State| {
+            (
+                s.word().chain().cloned(),
+                s.evidence().cloned(),
+                s.suspect(),
+            )
+        };
+        let ok = match what.as_str() {
+            "word" => word_is(names, s.word(), want),
+            "handed_to" => {
+                let list: Vec<HandedTo> = want
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| HandedTo::new(text(&p[0]), num(&p[1])))
+                    .collect();
+                s.handed_to() == list.as_slice()
+            }
+            "reask" => s.reask() == reask(names, want).as_ref(),
+            "prior" => match want {
+                Value::Null => s.prior().is_none(),
+                w => s.prior() == Some(&word(names, w)),
+            },
+            "suspect" => s.suspect() == want.as_bool().unwrap(),
+            "rivals_gone" => {
+                let marks: Vec<bool> = s.rivals().iter().map(Competitor::gone).collect();
+                let want: Vec<bool> = want
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| b.as_bool().unwrap())
+                    .collect();
+                marks == want
+            }
+            "rivals" => {
+                let want = want.as_array().unwrap();
+                s.rivals().len() == want.len()
+                    && s.rivals().iter().zip(want).all(|(r, w)| {
+                        let checked = match (&w[1], r.checked()) {
+                            (Value::Null, None) => true,
+                            (p, Some(c)) if !p.is_null() => {
+                                let roots = |n: &Value| self.root(text(n));
+                                c.height() == height(&p["height"])
+                                    && c.root() == roots(&p["root"])
+                                    && c.proof().txid() == names.id(text(&p["leaf"]))
+                                    && c.header().hash == block_hash(text(&p["block"]))
+                                    && c.header().merkle_root == roots(&p["header_root"])
+                            }
+                            _ => false,
+                        };
+                        r.txid() == names.id(text(&w[0])) && checked && r.gone() == w[2]
+                    })
+            }
+            "state_equals" => match other(want)? {
+                Some(t) => *s == t,
+                None => return Ok(false),
+            },
+            "evidence_equals" => match other(want)? {
+                Some(t) => s.evidence() == t.evidence(),
+                None => return Ok(false),
+            },
+            "view_equals" | "view_differs" => match other(want)? {
+                Some(t) => (view(s) == view(&t)) == (what == "view_equals"),
+                None => return Ok(false),
+            },
+            "state_with_reask" => match other(&want["trace"])? {
+                Some(t) => {
+                    s.reask() == reask(names, &want["reask"]).as_ref()
+                        && s.txid() == t.txid()
+                        && s.word() == t.word()
+                        && s.evidence() == t.evidence()
+                        && s.suspect() == t.suspect()
+                        && s.hints() == t.hints()
+                        && s.last_hint_at() == t.last_hint_at()
+                        && s.handed_to() == t.handed_to()
+                        && s.rivals() == t.rivals()
+                        && s.prior() == t.prior()
+                        && s.tx_len() == t.tx_len()
+                }
+                None => return Ok(false),
+            },
+            "conflict_reads" => {
+                let h = Counting {
+                    inner: &self.headers["h0"],
+                    reads: Cell::new(0),
+                };
+                let mut t = s.clone();
+                let _ = t.step(
+                    &machine("recheck", self.params),
+                    &h,
+                    Input::Evidence(Evidence::Recheck),
+                );
+                u64::from(h.reads.get()) == num(want)
+            }
+            "spendable" => {
+                let h = &self.headers[text(&want["headers"])];
+                let ds = Doubts::cold(h.tip);
+                let rule = rule(&want["rule"]);
+                let params = machine(self.machine, self.params);
+                let answer = doubts::spendable_eff(&params, h, &ds, rule.as_ref(), s);
+                answer == Ok(want["answer"].as_bool().unwrap())
+            }
+            other => panic!("an assertion this test does not know: {other}"),
+        };
+        if ok {
+            Ok(true)
+        } else {
+            Err(format!("{what}: expected {want}, the state {s:?}"))
+        }
+    }
+
+    fn root(&self, name: &str) -> String {
+        self.roots[name].clone()
+    }
+}
+
+/// The tally of one replay.
+#[derive(Default)]
+struct Tally {
+    /// Rows run, by machine.
+    ran: BTreeMap<String, usize>,
+    divergences: Vec<String>,
+    unspellable: Vec<String>,
+    /// Under `Mode::Door`, the rows `stepRecheck_eq_step` does not cover.
+    uncovered: Vec<String>,
+    /// The crate's errors along the rows, by row.
+    errors: Vec<String>,
+}
+
+/// Every row of `groups` the file runs, each under its own machine (or,
+/// under `Mode::Door`, the rows of the latch through the door).
+fn replay(groups: &[&str], mode: Mode) -> Tally {
     let file: Value = serde_json::from_str(ROWS_OF_RECORD).unwrap();
     assert_eq!(file["schema"], "bsv-tracker-rows/1");
-    let names = Names { tracked: hash(1) };
+    let names = names(&file);
     let roots = roots(&file, &names);
     let headers = headers(&file, &roots);
-    let params = machine(machine_name);
     let listed: BTreeMap<&str, &str> = UNSPELLABLE.into_iter().collect();
     let mut seen = BTreeSet::new();
-    let (mut ran, mut divergences, mut unspellable) = (0, vec![], vec![]);
+    let mut tally = Tally::default();
     for row in file["rows"].as_array().unwrap() {
         let name = text(&row["name"]);
         assert!(seen.insert(name), "{name}: named twice");
@@ -386,44 +702,135 @@ fn replay(machine_name: &str) -> (usize, Vec<String>, Vec<String>) {
             "{name}: a start this test does not know"
         );
         assert!(row["lean"].as_str().is_some_and(|l| !l.is_empty()));
-        if row["machine"] != machine_name {
+        let group = text(&row["group"]);
+        if !groups.contains(&group) {
             continue;
         }
-        ran += 1;
+        let m = text(&row["machine"]);
+        if mode == Mode::Door && m != "step" {
+            continue;
+        }
+        *tally.ran.entry(m.to_owned()).or_default() += 1;
         if let Some(why) = listed.get(name) {
-            unspellable.push(format!("{name}: {why}"));
+            tally.unspellable.push(format!("{name}: {why}"));
             continue;
         }
-        let verdict = run(&names, &headers, &params, &row["trace"])
-            .and_then(|s| judge(&names, &headers, &params, &s, &row["expect"]));
-        if let Err(why) = verdict {
-            divergences.push(format!("{name} ({}): {why}", text(&row["lean"])));
+        let ctx = Ctx {
+            names: &names,
+            headers: &headers,
+            roots: &roots,
+            params: row.get("params").map_or("P", text),
+            machine: m,
+            mode,
+        };
+        let verdict = ctx.run(&row["trace"]).and_then(|ran| match ran {
+            Ran::Uncovered(why) => Ok(Some(why)),
+            Ran::State(s, errors) => {
+                if !errors.is_empty() {
+                    if group == "handed" {
+                        return Err(errors.join("; "));
+                    }
+                    tally.errors.push(format!("{name}: {}", errors.join("; ")));
+                }
+                ctx.judge(&s, &row["expect"])
+                    .map(|covered| (!covered).then(|| "a compared trace is uncovered".to_owned()))
+            }
+        });
+        match verdict {
+            Ok(None) => {}
+            Ok(Some(why)) => tally.uncovered.push(format!("{name}: {why}")),
+            Err(why) => tally
+                .divergences
+                .push(format!("{name} ({}): {why}", text(&row["lean"]))),
         }
     }
-    assert_eq!(
-        Some(ran as u64),
-        file["counts"][machine_name].as_u64(),
-        "the file's count under {machine_name}"
-    );
-    (ran, divergences, unspellable)
+    if mode == Mode::AsWritten {
+        for group in groups {
+            let want: BTreeMap<String, usize> =
+                serde_json::from_value(file["counts"][group].clone()).unwrap();
+            let mut got = BTreeMap::new();
+            for row in file["rows"].as_array().unwrap() {
+                if row["group"] == *group {
+                    *got.entry(text(&row["machine"]).to_owned()).or_default() += 1;
+                }
+            }
+            assert_eq!(got, want, "the file's counts of {group}");
+        }
+    }
+    tally
+}
+
+fn print(tally: &Tally) {
+    for line in &tally.unspellable {
+        println!("not spelled: {line}");
+    }
+    for line in &tally.errors {
+        println!("the crate's error beside the state: {line}");
+    }
+    for line in &tally.uncovered {
+        println!("not covered by stepRecheck_eq_step: {line}");
+    }
+    for line in &tally.divergences {
+        println!("divergence: {line}");
+    }
 }
 
 /// The rows of the word `handed`, under the machine without the recheck.
 #[test]
 fn rows_of_record_handed() {
-    let (ran, divergences, unspellable) = replay("step");
-    for line in &unspellable {
-        println!("not spelled: {line}");
-    }
-    for line in &divergences {
-        println!("divergence: {line}");
-    }
+    let tally = replay(&["handed"], Mode::AsWritten);
+    print(&tally);
+    let ran = tally.ran.get("step").copied().unwrap_or(0);
     println!(
         "rows_of_record_handed: {ran} rows under step, {} divergences, {} not spelled",
-        divergences.len(),
-        unspellable.len()
+        tally.divergences.len(),
+        tally.unspellable.len()
     );
     assert_eq!(ran, 46, "the rows of the word hold 46 rows");
-    assert!(divergences.is_empty(), "{divergences:#?}");
-    assert!(unspellable.is_empty());
+    assert_eq!(tally.ran.len(), 1);
+    assert!(tally.divergences.is_empty(), "{:#?}", tally.divergences);
+    assert!(tally.unspellable.is_empty());
+}
+
+/// The rows of the record and the door, the leaf rows and the crate's own,
+/// each under its own machine; then every row of the latch in the file (the
+/// word's 46 among them) a second time through the door, where the Lean's
+/// `stepRecheck_eq_step` states the two machines agree: every step of the
+/// row's trace, and of a trace it compares with, meets a word that is not
+/// `conflicted` or an input that is neither a chain event nor a recheck.
+///
+/// No row of the file starts from a state stored before the record existed
+/// (each starts at `State.init "T"`), so no row is one the crate answers
+/// ahead of the Lean (its named join, `docs/VERIFICATION.md`): the count of
+/// such rows is printed, and is 0.
+#[test]
+fn rows_of_record_recheck() {
+    let tally = replay(&["recheck", "leaf", "crate"], Mode::AsWritten);
+    print(&tally);
+    let under = |m: &str| tally.ran.get(m).copied().unwrap_or(0);
+    let ran: usize = tally.ran.values().sum();
+    println!(
+        "rows_of_record_recheck: {ran} rows, {} under recheck and {} under step, {} divergences, {} not spelled, 0 ahead of the Lean",
+        under("recheck"),
+        under("step"),
+        tally.divergences.len(),
+        tally.unspellable.len()
+    );
+    assert_eq!((under("recheck"), under("step")), (45, 8));
+    assert!(tally.divergences.is_empty(), "{:#?}", tally.divergences);
+    assert_eq!(tally.unspellable.len(), 1);
+
+    let door = replay(&["handed", "recheck", "leaf", "crate"], Mode::Door);
+    print(&door);
+    let ran = door.ran.get("step").copied().unwrap_or(0);
+    let spelled = ran - door.unspellable.len();
+    println!(
+        "rows_of_record_latch_through_the_door: {} of {ran} rows of the latch covered by stepRecheck_eq_step and replayed under recheck, {} not covered, {} divergences, {} not spelled",
+        spelled - door.uncovered.len(),
+        door.uncovered.len(),
+        door.divergences.len(),
+        door.unspellable.len()
+    );
+    assert_eq!(ran, 54);
+    assert!(door.divergences.is_empty(), "{:#?}", door.divergences);
 }
