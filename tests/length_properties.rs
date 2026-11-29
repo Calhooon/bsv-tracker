@@ -215,6 +215,8 @@ fn play(
                     (Act::Other, Ok(()))
                 }
                 Ok(p) => {
+                    // A proof is built from bytes only off 64.
+                    assert_ne!(bytes.len() as u64, AMBIGUOUS_TX_LEN);
                     carry(h, &p);
                     (Act::ProofFromBytes, apply(t, h, Evidence::Proof(p)))
                 }
@@ -234,6 +236,8 @@ fn play(
                     (Act::Other, Ok(()))
                 }
                 Ok(p) => {
+                    // A proof is stated only off 64.
+                    assert_ne!(len, AMBIGUOUS_TX_LEN);
                     carry(h, &p);
                     (Act::ProofStated(len), apply(t, h, Evidence::Proof(p)))
                 }
