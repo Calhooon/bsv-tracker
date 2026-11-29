@@ -1587,7 +1587,7 @@ test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 
 In the full suite (`cargo test --locked`) the total is 210 passed, 0 failed, against 197 at the base: these ten and the three goldens.
 
-[X] Twelve faults planted in the arms of `src`, one at a time and reverted after (`git diff --stat -- src` empty at the end), each failing some of the tests (the full suite run each time):
+[X] Thirteen faults planted in the arms of `src`, one at a time and reverted after (`git diff --stat -- src` empty at the end), each failing some of the tests (the full suite run each time):
 
 | the fault | failed |
 |---|---|
@@ -1606,3 +1606,91 @@ In the full suite (`cargo test --locked`) the total is 210 passed, 0 failed, aga
 | `Tracker::restore` takes a row of another length | `txLen_once`, `restore_leaves_the_index_describing_the_held_state`, `restore_carries_the_held_measure` |
 
 What no length rule closes, a transaction of any length posing one level below a real 64-byte leaf, is not a statement here and is not claimed by any test.
+
+## The word `handed`'s tests of record (for #56, 2026-11-28)
+
+The tenth word, `Word::Handed`, its list `State::handed_to`, its three acts and its re-ask landed in an earlier change; this section is their tests of record: the Lean's executable rows as a rows file with its replay, and its theorems as properties. A tests-only change: no line of `src` moves.
+
+[SRC] The stack: bsv-stack-lean at `a7ef91de` (`a7ef91de104944e3b02c920a935e8549c19dcc89`), `lean/Tracker.lean` (blob `c2a6045a`), the section "The word `handed`" and the statements it names, and the namespace `Tracker.HandedRows`; `lean/Tracker/Scenarios.lean` asks nothing of the word. The file is the blob the plan of these lanes read, so nothing in it moved since.
+
+[X] The rows of the word, counted at that commit: `HandedRows` holds 93 `#guard` lines; the 46 from the heading "The hand-over" through "The spend gate" are the word's (the count the plan gave: no difference), and the 47 after them, from "The competitor's proof goes on the record", are the record's and the door's, with the 5 of `Tracker.LeafRows`, which this file does not hold yet. `lean/Tracker.lean` holds 110 `#guard` lines in all.
+
+**The rows file**, `tests/vectors/tracker/rows_of_record.json` (schema `bsv-tracker-rows/1`, sha256 `6c9169e2041ca60d437dbb239ea67d197b3dd970d25f218e3517b9e0f7fa4ff7`). One row, one `#guard`, in the source's order, its text verbatim in the row's `lean`; nothing invented. A row names the machine it runs under (all 46 under `step`, the machine without the recheck of `conflicted`: `State::step` under `Params::new(10, 1)`, the source's `P`), a start (`State.init "T"`), a trace of inputs each under named headers (`h0`, `hX`, `hT`, as the source defines them), and what the `#guard` asserts: the word, the list, the re-ask, the state's equality with another trace's, or the spend guard's answer (`doubts::spendable_eff` under `Doubts::cold` at the headers' tip). The tracked transaction "T" is a txid nobody has bytes for, so its proof is stated (the tests' `proof`); the competitor "X" is the bytes `tx_bytes(2, 191)` and its proof is built from them (the tests' `competitor`); a root a header names is the root of the file's proof that names it, and "root-Y" is a root no proof reduces to. The Lean's `mempoolPresent` carries no source; the crate's carries one, the hint's own.
+
+**The replay**, `tests/tracker_rows.rs`, `rows_of_record_handed`. A row the crate's public items cannot spell would be listed by name with its reason and printed; none of the 46 is. The one row of the Lean known to be unspellable, `LeafRows`' competitor named "C" with another leaf's proof, is not among them.
+
+```text
+$ cargo test --locked --test tracker_rows -- --exact --nocapture rows_of_record_handed
+running 1 test
+rows_of_record_handed: 46 rows under step, 0 divergences, 0 not spelled
+test rows_of_record_handed ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+The `vectors` job runs it by name and greps that line: its named passes go from 12 to 13.
+
+**The properties**, `tests/handed_properties.rs`: 23 tests, each named for the Lean theorem it mirrors (one is the crate's own, named as such), 256 cases each from the explicit ChaCha seed with no failure persistence, as `tests/properties.rs`. Every state is reached by a random trace of up to 79 acts from the subject's birth (a txid alone, or bytes of 63, 64, 65 or 191, born measured or from its txid) over `step`, under an age threshold of 10: the three acts of the hand-over (to three instances, a discharge of one of them or of one never handed to, the end of a hold) at the trace's clock, every other host act, a tick at which the oldest hand-over is due, drawn often, every hint status from one of the instances, the subject's own proof by either constructor with and without its header, a competitor's proof from its bytes, both node verdicts, a reorg, a fork, a tip, a recheck with a moved root and with headers that cannot answer, and the measure. A statement of one act is asked of that act played on a copy of every state of the trace; a statement of one step, of every step; an invariant, of every state. Each statement's premise is met in some case (checked). The Lean's `buildWord`, `abandonWord`, `handWord`, `endHoldWord`, `oldestHandOver` and `Word.chainClaim` are mirrored in the test under their names.
+
+| test | the Lean's theorem | what is checked |
+|---|---|---|
+| `handOver_writes_handed` | `handOver_writes_handed` (statement 7) | from `unknown` or `built`, a hand-over writes `handed` and the instance with its time is on the list |
+| `handOver_renews` | `handOver_renews` | on `handed`, a hand-over keeps the word, the instance with its new time is on the list, once (a renewal in place occurs, checked) |
+| `handOver_writes_no_other_word` | `handOver_writes_no_other_word` | from every other word, a hand-over leaves the word |
+| `handOver_clears_reannounce` | `handOver_clears_reannounce` | on every word but `abandoned`, a hand-over clears a pending `reannounce`; a pending `reannounce` beside a word other than `handed` occurs (checked) |
+| `abandoned_never_handed` | `abandoned_never_handed` (statement 11) | on `abandoned`, a hand-over leaves the same state |
+| `abandon_refused_once_handed` | `abandon_refused_once_handed` (statement 6) | on `handed`, the abort leaves `handed` |
+| `discharge_returns_built` | `discharge_returns_built` (statement 8) | on `handed` with one instance, its discharge writes `built` |
+| `discharge_keeps_while_held` | `discharge_keeps_while_held` (statement 9) | on `handed` with another instance held, a discharge leaves `handed` |
+| `discharge_spares_others` | `discharge_spares_others` | on every word but `handed`, a discharge leaves the same state |
+| `endHold_ends` | `endHold_ends` | from `unknown`, `built` or `handed`, the end of a hold writes `abandoned` |
+| `endHold_refused_after_take` | `endHold_refused_after_take` | from every other word, it leaves the same state |
+| `handed_reannounces` | `handed_reannounces` (statement 4, corrected) | on `handed`, a tick at least one threshold after the oldest hand-over writes `reannounce` |
+| `built_never_ages` | `built_never_ages` | on `built`, a tick at any time leaves the same state |
+| `presence_from_handed` | `presence_from_handed` (statement 3) | on `handed`, a courier's presence writes `announced` and leaves the re-ask |
+| `hint_never_lowers_handed` | `hint_never_lowers_handed` | on `handed`, after each of the ten hint statuses the word is `handed`, `announced` or `seen` |
+| `hint_moves_only_hint_tier` | `hint_moves_only_hint_tier` | on every state, each hint leaves the word, raises `built` or `handed` to `announced`, or `built`, `handed` or `announced` to `seen` |
+| `handed_only_by_handOver` | `handed_only_by_handOver` (statement 10, over `step`) | a step that writes a fresh `handed` was a hand-over (the measure included) |
+| `handed_leaves` | `handed_leaves` | a step that leaves `handed` is a hint to `announced` or `seen`, a discharge to `built`, the end of a hold to `abandoned`, or evidence to a chain word; each of the four occurs (checked) |
+| `handed_abandoned_only_by_endHold` | `handed_abandoned_only_by_endHold` | a step from `handed` to `abandoned` was the end of a hold |
+| `handedNamed_run` | `handedNamed_run` (`HandedNamed`) | along every run, a `handed` word holds a non-empty list |
+| `onHost_word` | `onHost_word` | on every state, each of nine host acts leaves the word or writes `buildWord`, `abandonWord`, `handWord` or `endHoldWord` of it, or returns `handed` to `built` |
+| `onEvidence_word` | `onEvidence_word` | an evidence step leaves the word or writes a chain word |
+| `handed_to_only_beside_handed` | none: the crate's own (the converse of `HandedNamed` the decoder refuses, the plan's K3) | along every run, a non-empty list stands beside `handed` or beside `conflicted`, which keeps it for its return (occurs, checked); over `step` alone |
+
+The four properties of `tests/properties.rs` keep their names and statements over a trace whose host acts include the three of the hand-over: `hint_changes_no_chain_word` allows `built` or `handed` to `announced` or `seen`, and reads that a hint that moves the word empties the list and one that does not leaves it; `mined_implies_checked_proof` reads that a `mined` state holds no list. The generator of `tests/compact.rs` draws the three acts; `compact_round_trip_over_256_random_states` reads the list back and reaches `handed` states and `conflicted` states that keep a list (checked). The shared draw of the three acts is `hand_act` in `tests/common/mod.rs`.
+
+**The goldens and the refusals**, `tests/compact_golden.rs`, each byte string spelled field by field, the length's byte (`00`) at the end:
+
+| golden | the state | the bytes after the txid |
+|---|---|---|
+| `handed_to_one_with_reannounce` | a hand-over to "arc" at 5, a tick at 65 (the threshold 60) | `09 00 00 00 00 0107 01 03617263 05 00 00 00` |
+| `handed_to_two_one_renewed` | "arc" at 5, "taal" at 6, "arc" at 9 | `09 00 00 00 00 00 02 03617263 09 047461616c 06 00 00 00` |
+| `built_after_discharge` | a hand-over to "arc" and its discharge | `01 00 00 00 00 00 00 00 00 00`, the bytes of a state only ever built: a discharge leaves no trace |
+
+`handed_refusals` pins each refusal as bytes beside the golden it departs from: word tag `9` and re-ask tag `7` under version 1 (`word tag`, `re-ask tag`), re-ask tag `8`, a `handed` word with no instance, an instance named twice, one instance beside word tags `0`, `1`, `2`, `3`, `5`, `8` and `6` with an empty reason, a count of competitors and a prior word that are not `0`, and the bytes without the length's byte (`Truncated`). `an_instance_beside_each_word_of_record` writes one instance into each of the ten states of record: refused beside every word but `conflicted`, where it restores and writes the same bytes. `tests/scenarios.rs` adds W4, `abort_during_a_post_in_flight_is_refused`, with the trace before the hand-over kept beside it.
+
+[X] Sixteen faults planted in the arms of `src` the word added, one at a time and reverted after (`git diff --stat -- src` empty at the end), the full suite run each time; each fails some of this change's tests (the `handed_arm_*` and `version_2_refusals` names are the earlier change's):
+
+| the fault | failed |
+|---|---|
+| a hand-over on `abandoned` writes `handed` | `abandoned_never_handed`, `handOver_writes_no_other_word`, `onHost_word`, `rows_of_record_handed`; `handed_arm_hand_over_leaves_abandoned_whole_and_writes_no_other_word` |
+| the discharge of the last instance keeps `handed` | `built_after_discharge`, `discharge_returns_built`, `handedNamed_run`, `handed_leaves`, `handed_reannounces`, `rows_of_record_handed`; `handed_arm_discharge_keeps_while_held_then_returns_built` |
+| a hint that moves the word keeps the list | `abort_during_a_post_in_flight_is_refused`, `handed_to_only_beside_handed`, `hint_changes_no_chain_word`, `rows_of_record_handed`; two `handed_arm_*` |
+| the re-announce due one tick late | `handed_reannounces`, `handed_refusals`, `handed_to_one_with_reannounce`, `rows_of_record_handed`; two `handed_arm_*`, `version_2_refusals` |
+| the end of a hold ends an `announced` word | `endHold_refused_after_take`, `onHost_word`, `rows_of_record_handed`; `handed_arm_abandon_refused_end_hold_ends` |
+| a renewal appends a named instance again | `handOver_renews`, `handed_refusals`, `handed_to_two_one_renewed`, `rows_of_record_handed`; `handed_arm_hand_over_renews_in_place` |
+| a hand-over on another word keeps a pending `reannounce` | `handOver_clears_reannounce`; `handed_arm_hand_over_leaves_abandoned_whole_and_writes_no_other_word` |
+| a proof that writes `mined` keeps the list | `compact_round_trip_over_256_random_states`, `handed_to_only_beside_handed`, `mined_implies_checked_proof`, `rows_of_record_handed`; `handed_arm_evidence_leaves_and_the_list_follows` |
+| a node's `rejected` keeps the list | `compact_round_trip_over_256_random_states`, `handed_to_only_beside_handed`, `rows_of_record_handed`; `handed_arm_evidence_leaves_and_the_list_follows` |
+| the abort allowed on `handed` | `abandon_refused_once_handed`, `abort_during_a_post_in_flight_is_refused`, `handed_abandoned_only_by_endHold`, `handed_leaves`, `handed_to_only_beside_handed`, `rows_of_record_handed`; `handed_arm_abandon_refused_end_hold_ends` |
+| a sighting leaves `handed` where it is | `rows_of_record_handed`; `handed_arm_hints_raise_and_never_lower` |
+| the decoder reads a `handed` word with no instance | `handed_refusals`; `version_2_refusals` |
+| the decoder reads an instance named twice | `handed_refusals`; `version_2_refusals` |
+| the decoder reads instances beside any word | `an_instance_beside_each_word_of_record`, `handed_refusals`; `version_2_refusals` |
+| a competitor's proof empties the list | `rows_of_record_handed`; `handed_arm_evidence_leaves_and_the_list_follows` |
+| the doubts' guard refuses `handed` under a rule that names it | `rows_of_record_handed` |
+
+At the opening run the seventh fault was caught by the earlier change's example alone: the trace reached a pending `reannounce` beside another word than `handed` in no case. The draw now ticks at the due time five codes in thirty, and `handOver_clears_reannounce` checks that premise is met; it fails on that fault.
+
+Not mirrored here, each a host's: the wallet's statements over the word (`lean/Wallet/Handed.lean`, `TakenOnlyHanded`), the merge rank of `handed`, the held answer `heldAnswer .handed`, the refusal of the end of a hold for an action of the host's own (the crate cannot see an origin), and the gate vectors' rows that name `handed`. The rows and the statements of the recheck of `conflicted` (`stepRecheck`, `handed_written_cases`, `returnHanded`) are not in this section.
