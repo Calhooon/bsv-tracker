@@ -1019,3 +1019,303 @@ fn a_version_1_conflicted_row_nothing_joins_never_leaves_and_writes_back_whole()
 fn chain_reorg(height: u32) -> Input {
     Input::Evidence(Evidence::Chain(reorg(height)))
 }
+
+// ---------------------------------------------------------------------------
+// The record of a conflict and the door (for #47)
+// ---------------------------------------------------------------------------
+
+/// The competitor of the record goldens: `tx_bytes(2, 191)`, its proof at
+/// height 10 built from those bytes (sibling `hash(3)`), its header block
+/// `hash(10)`.
+fn competitor_x() -> (Proof, TestHeaders) {
+    let p = competitor(2, 10, 3);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    (p, h)
+}
+
+fn conflicted_with_a_checked_competitor_state() -> State {
+    let (p, h) = competitor_x();
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(
+        &mut s,
+        &h,
+        Input::Hint(Hint::new("arc", HintStatus::Accepted, 2)),
+    );
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(p)));
+    assert_eq!(s.prior(), Some(&Word::Announced));
+    assert_eq!(s.rivals()[0].tx_len(), Some(191));
+    s
+}
+
+fn conflicted_from_handed_state() -> State {
+    let (p, h) = competitor_x();
+    // The tracked transaction measured at 65 bytes: the state's field is its
+    // own, and the competitor's length beside it is the competitor's.
+    let mut s = State::measured(&tx_bytes(1, 65));
+    step(&mut s, &h, hand_over("arc", 5));
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(p)));
+    assert_eq!(s.prior(), Some(&Word::Handed));
+    assert_eq!(s.handed_to(), &[HandedTo::new("arc", 5)]);
+    assert_eq!((s.tx_len(), s.rivals()[0].tx_len()), (Some(65), Some(191)));
+    s
+}
+
+fn conflicted_named_by_a_node_state() -> State {
+    let (p, h) = competitor_x();
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+            competitors: vec![p.txid().to_owned()],
+        })),
+    );
+    assert_eq!(s.rivals()[0].checked(), None);
+    assert_eq!(s.rivals()[0].tx_len(), None);
+    s
+}
+
+fn returned_with_the_record_marked_state() -> State {
+    let mut s = conflicted_with_a_checked_competitor_state();
+    let (_, mut h) = competitor_x();
+    h.move_root(10, 510);
+    let door = params().with_recheck_conflicted(true);
+    s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(10))))
+        .unwrap();
+    assert_eq!(s.word(), &Word::Announced);
+    assert!(s.rivals()[0].gone());
+    assert!(matches!(s.reask(), Some(Reask::CompetitorGone { .. })));
+    s
+}
+
+/// The id of the competitor `tx_bytes(2, 191)` (`00` and its txid).
+const X: &str = "0026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa921604ff09";
+/// The id of the root of its proof at 10, the same in its header.
+const ROOT: &str = "00f0a67227cc922b25030f8d686492b9eadb5417a867a8c503d1754f1f33d057c7";
+
+/// The competitor's checked proof as the record writes it: its txid; its
+/// path (height `0a`, one level of two leaves: offset `00` flags `06` and
+/// its txid, offset `01` flags `04` and `hash(3)`); its header's hash
+/// (`hash(10)`) and root; its root; its depth `01`.
+fn x_checked() -> String {
+    [
+        X,
+        "0a0102",
+        "0006",
+        X,
+        "0104",
+        &format!("00{}", hash(3)),
+        &format!("00{}", hash(10)),
+        ROOT,
+        ROOT,
+        "01",
+    ]
+    .concat()
+}
+
+/// One competitor on the record: its id, its length (`len`: `00` none, or
+/// `01` and a varint), its checked proof (`00` none, or `01` and the proof)
+/// and its mark.
+fn entry(id: &str, len: &str, checked: Option<&str>, gone: &str) -> String {
+    let checked = checked.map_or("00".to_owned(), |c| format!("01{c}"));
+    [id, len, &checked, gone].concat()
+}
+
+/// The hint "arc" accepted at 2 (`03 617263`, tag `00`, at `02`, no
+/// verdict), alone on the list, and its time as the last hint's (`01 02`).
+const ARC_ACCEPTED_AT_2: &str = "01036172630002000102";
+
+fn conflicted_with_a_checked_competitor_bytes(len: &str, prior: &str) -> String {
+    [
+        &opening(),
+        &format!("0701{X}"),
+        "0000",
+        ARC_ACCEPTED_AT_2,
+        "00",
+        "00",
+        "01",
+        &entry(X, len, Some(&x_checked()), "00"),
+        prior,
+        "00",
+    ]
+    .concat()
+}
+
+/// A competitor's proof from its bytes on an `announced` word: word tag `07`
+/// with the competitor's id; no evidence, not suspect; the hint and its time;
+/// no re-ask, no instance; a record of one (`01`): the competitor's id, its
+/// own length 191 (`01 bf01`), its checked proof, standing (`00`); the prior
+/// word `announced` (`01 02`); and the tracked transaction's own length
+/// field, unmeasured (`00`).
+#[test]
+fn conflicted_with_a_checked_competitor() {
+    golden(
+        "conflicted with a checked competitor",
+        &conflicted_with_a_checked_competitor_state(),
+        &conflicted_with_a_checked_competitor_bytes("01bf01", "0102"),
+    );
+}
+
+fn conflicted_from_handed_bytes(instances: &str) -> String {
+    [
+        "0200a52356b689764778ad032561f508391e10c09db85ba9a9c382073c69f9638cb5",
+        &format!("0701{X}"),
+        "0000",
+        "0000",
+        "00",
+        instances,
+        "01",
+        &entry(X, "01bf01", Some(&x_checked()), "00"),
+        "0109",
+        "0141",
+    ]
+    .concat()
+}
+
+/// A `handed` word joined by a competitor: the instance "arc" at `05` kept
+/// for the return; the prior word `handed` (`01 09`); and two lengths that
+/// are not one: the competitor's 191 on the record (`01 bf01`) and the
+/// tracked transaction's own 65 in the last field (`01 41`).
+#[test]
+fn conflicted_from_handed() {
+    golden(
+        "conflicted from handed",
+        &conflicted_from_handed_state(),
+        &conflicted_from_handed_bytes("010361726305"),
+    );
+}
+
+fn conflicted_named_by_a_node_bytes(record: &str) -> String {
+    [
+        &opening(),
+        &format!("0701{X}"),
+        "0000000000",
+        "00",
+        "01",
+        record,
+        "0101",
+        "00",
+    ]
+    .concat()
+}
+
+/// A node's verdict names the competitor: on the record with no length
+/// (`00`), no proof (`00`), standing (`00`); the prior word `built`
+/// (`01 01`).
+#[test]
+fn conflicted_named_by_a_node() {
+    golden(
+        "conflicted named by a node",
+        &conflicted_named_by_a_node_state(),
+        &conflicted_named_by_a_node_bytes(&entry(X, "00", None, "00")),
+    );
+}
+
+/// The return through the door: word `announced` (`02`); the hint kept; the
+/// re-ask `competitor gone` (`01 08`) naming the word's one competitor; the
+/// record kept with its competitor marked gone (`01`), its length and its
+/// proof as they were; the prior word kept (`01 02`).
+#[test]
+fn returned_with_the_record_marked() {
+    golden(
+        "returned with the record marked",
+        &returned_with_the_record_marked_state(),
+        &[
+            &opening(),
+            "02",
+            "0000",
+            ARC_ACCEPTED_AT_2,
+            &format!("010801{X}"),
+            "00",
+            "01",
+            &entry(X, "01bf01", Some(&x_checked()), "01"),
+            "0102",
+            "00",
+        ]
+        .concat(),
+    );
+}
+
+/// #47's refusals, each spelled as bytes beside the golden it departs from.
+#[test]
+fn record_refusals() {
+    let malformed = CompactError::Malformed;
+    let z = format!("00{}", txid_of(&tx_bytes(3, 191)));
+    let tracked = format!("00{}", hash(1));
+    for (name, bytes, why) in [
+        (
+            "a checked proof with no length",
+            conflicted_with_a_checked_competitor_bytes("00", "0102"),
+            malformed("competitor's proof with no length"),
+        ),
+        (
+            "a competitor's length of 64",
+            conflicted_with_a_checked_competitor_bytes("0140", "0102"),
+            CompactError::Evidence(CheckError::AmbiguousLength),
+        ),
+        (
+            "a prior word mined",
+            conflicted_with_a_checked_competitor_bytes("01bf01", "0104"),
+            malformed("prior word"),
+        ),
+        (
+            "a prior word conflicted",
+            conflicted_with_a_checked_competitor_bytes("01bf01", "010700"),
+            malformed("prior word"),
+        ),
+        (
+            "a length beside no proof",
+            conflicted_named_by_a_node_bytes(&entry(X, "01bf01", None, "00")),
+            malformed("named competitor with a length"),
+        ),
+        (
+            "a named competitor marked gone",
+            conflicted_named_by_a_node_bytes(&entry(X, "00", None, "01")),
+            malformed("named competitor marked gone"),
+        ),
+        (
+            "a competitor that is the tracked transaction",
+            conflicted_named_by_a_node_bytes(&entry(&tracked, "00", None, "00")),
+            CompactError::Evidence(CheckError::TxidMismatch),
+        ),
+        (
+            "a competitor whose proof is another's",
+            conflicted_named_by_a_node_bytes(&entry(&z, "01bf01", Some(&x_checked()), "00")),
+            CompactError::Evidence(CheckError::TxidMismatch),
+        ),
+        (
+            "conflicted from handed with no instance",
+            conflicted_from_handed_bytes("00"),
+            malformed("conflicted from handed with no instance"),
+        ),
+    ] {
+        refused(name, &bytes, why);
+    }
+    // The record with no prior word is read: a restored version 1 row that a
+    // competitor joined is such a state (`a_record_with_no_prior_word_...`).
+    let no_prior = conflicted_with_a_checked_competitor_bytes("01bf01", "00");
+    let s = State::from_compact(&unhex(&no_prior)).unwrap();
+    assert_eq!(s.prior(), None);
+    assert_eq!(hex(&s.to_compact()), no_prior);
+}
+
+/// A record with no prior word, written by a run: the published version 1
+/// `conflicted` row restored, a competitor's proof joined to it (the row's
+/// own competitors named on the record), and its bytes read back whole.
+#[test]
+fn a_record_with_no_prior_word_is_written_by_a_run_and_restores() {
+    let (mut s, _) = version_1_conflicted();
+    assert_eq!(s.prior(), None);
+    let (p, h) = competitor_x();
+    s.step(&params(), &h, Input::Evidence(Evidence::Competitor(p)))
+        .unwrap();
+    assert!(!s.rivals().is_empty());
+    assert_eq!(s.prior(), None);
+    let bytes = s.to_compact();
+    let restored = State::from_compact(&bytes).unwrap();
+    assert_eq!(restored, s);
+    assert_eq!(restored.to_compact(), bytes);
+}
