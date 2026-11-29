@@ -36,6 +36,67 @@ a restored `Word::Mined` comes back suspect with `Reask::Recheck` due, and a
 `Tracker` that holds it through `Tracker::restore` rechecks it on the next tip. Hosts only serve current inclusion evidence from a non-suspect
 `Word::Mined` and calculate current depth from their current tip.
 
+A transaction of exactly 64 bytes is never taken as proven by a merkle path
+(BRC-237's condition for an anchor; bsv-rs enforces it in its own verifier,
+its public advisory GHSA-jjhc-7hvh-c3hm). The crate holds a txid and a path,
+so the host tells it the length, and these are the host's duties:
+
+- Build a proof from the transaction's serialized bytes, `Proof::new(&raw_tx,
+  path)`: the crate hashes them to bind the txid and yields no proof for 64
+  bytes (`CheckError::AmbiguousLength`). A host with no bytes where it builds
+  the proof states the length, `Proof::with_stated_len(txid, len, path)`: the
+  crate cannot check a statement, so state only a length read from the
+  transaction's bytes; a host with no length has no proof.
+- Hand the bytes where tracking begins (`Tracker::track_bytes` or
+  `State::measured`), or later (`State::measure`). The state keeps the
+  measure (`State::tx_len`), a later proof is checked against it, and a
+  restore brings it back. A state measured at `AMBIGUOUS_TX_LEN` takes no
+  proof, so ask none for it. A `mined` row of compact version 1 was written
+  before the crate measured a transaction: it restores `mined` and
+  unmeasured, and a host that holds its bytes hands them to `State::measure`
+  before it serves the inclusion.
+- Build a competitor's proof from the competitor's own bytes; any other is
+  refused (`CheckError::Unmeasured`).
+- Read every `Result` of a measure or a restore. `State::measure`,
+  `Tracker::track_bytes` and `Tracker::restore` answer
+  `CheckError::AmbiguousLength` when a measure of 64 bytes meets a proof the
+  state held: the proof is unsaid and the state has moved. A bare
+  `tracker.restore(state);` compiles, with a warning, and the host never sees
+  that fault. `Tracker::restore`'s other fault, `CheckError::LengthMismatch`,
+  moves nothing; each fault drops a value (the state replaced, or the row
+  offered), so a host that wants it clones before the call.
+- A host that overrides `Headers::check` takes over the refusal of a proof
+  that carries no length, a proof taken out of a record: the default method
+  refuses it (`CheckError::Unmeasured`), and the crate's own doors never ask a
+  host's override for that.
+
+`docs/SPEC.md`, "The length of a transaction", is the page: every item, the
+proof door's pairings, the fault roads, and what the rule does not close.
+
+```rust
+use bsv_tracker::{CheckError, Params, State, Tracker, AMBIGUOUS_TX_LEN};
+
+let mut tracker = Tracker::new(Params::new(3600, 1));
+// The host holds the bytes when it begins to track: the crate measures them.
+let raw_tx = [0x5a_u8; 64];
+let state = tracker.track_bytes(&raw_tx).unwrap();
+let txid = state.txid().to_owned();
+assert_eq!(state.tx_len(), Some(AMBIGUOUS_TX_LEN)); // never `mined`: ask no proof
+
+// A row the host stored before it held the bytes carries no length: the
+// tracker carries its measure across the swap. The host reads each road.
+let row = State::from_compact(&State::new(&txid).to_compact()).unwrap();
+match tracker.restore(row) {
+    Ok(replaced) => assert!(replaced.is_some()),
+    // The row held a proof and is held unsaid: the tracker has moved.
+    Err(CheckError::AmbiguousLength) => unreachable!("this row holds no proof"),
+    // The row carries another measure: nothing moved.
+    Err(CheckError::LengthMismatch { .. }) => unreachable!("this row carries none"),
+    Err(fault) => panic!("{fault}"),
+}
+assert_eq!(tracker.get(&txid).unwrap().tx_len(), Some(64));
+```
+
 An unavailable header or failed check keeps the word and schedules a re-ask.
 Broadcaster rejection and
 mempool conflict do not by themselves write `Rejected` or `Conflicted`.

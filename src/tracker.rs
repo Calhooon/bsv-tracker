@@ -135,6 +135,12 @@ impl Tracker {
     /// [`CheckError::AmbiguousLength`] on the fault road above, the restored
     /// row held; [`CheckError::LengthMismatch`] when the restored row carries
     /// another measure than the one the tracker holds, nothing moved.
+    ///
+    /// Both roads drop a value. On `AmbiguousLength` the row is swapped in
+    /// and unsaid, and the replaced state is dropped: it held no proof, but
+    /// it may hold hints, a hand-over, a re-ask or a word another input
+    /// wrote. On `LengthMismatch` nothing moved, and the row passed in is
+    /// dropped. A host that wants either value clones it before the call.
     pub fn restore(&mut self, mut state: State) -> Result<Option<State>, CheckError> {
         let txid = state.txid().to_owned();
         let held = self.states.get(&txid).map(State::tx_len);
