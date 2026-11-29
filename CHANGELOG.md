@@ -80,6 +80,32 @@ state.step(&params, &headers, Input::Host(HostAction::Discharge { instance: "arc
 - Refused as `CompactError::Malformed`: word tag `9` and re-ask tag `7` under version 1, re-ask tag `8`, a `handed` word with no instance, an instance named twice, instances beside any word but `handed` and `conflicted` (a conflict that began from `handed` keeps its list), and a count of competitors or a prior word that is not `0`. `CompactError` gains no variant.
 - `tests/compact_golden.rs`: the ten goldens re-recorded in a commit of their own, each moved only by its opening byte, `01` to `02`, and three bytes `000000` at its end; `version_1_bytes_still_restore` restores each of the ten version 1 strings, kept verbatim, to the state built today, and `version_2_is_version_1_with_three_empty_fields` pins the relation. `tests/compact.rs`: `version_2_refusals` pins each refusal and the bytes of a `handed` state; two tests that read version 1's layout move by their inputs and keep their answers (version 3 is the unread version; word tag `10` is the unknown tag; the hints count is six bytes from the end).
 
+### Hosts: what a host of 0.9.0-beta.10 changes for the length of a transaction (GHSA-jjhc-7hvh-c3hm, BRC-237)
+
+**A host of the published 0.9.0-beta.10 changes every call that builds a `Proof`, each exhaustive match on `CheckError`, and each call of `Tracker::restore`.** A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC-237's condition for an anchor; bsv-rs enforces it in its own verifier, its public advisory GHSA-jjhc-7hvh-c3hm). This crate holds a txid and a path and compares the root itself, so it is now told the transaction's length. The three items are the same at 0.9.0-beta.10 and 0.9.0-beta.11. (1) `Proof::new` takes the transaction's serialized bytes in place of its txid: it hashes them to bind the txid and yields no proof for 64 bytes (`CheckError::AmbiguousLength`). Every old call stops compiling; none changes meaning in silence. (2) A host with no bytes where it builds a proof calls `Proof::with_stated_len(txid, stated_len, path)`: the length is the host's word, the crate cannot check it, and a host with no length has no proof. (3) Hand the bytes where tracking begins (`Tracker::track_bytes(&raw)` or `State::measured(&raw)`), or later (`State::measure`). The state keeps the measure (`State::tx_len()`), a later proof is checked against it, and a restore brings it back; a state measured at 64 refuses every proof, so ask none for it. (4) A competitor's proof is built from the competitor's bytes, or it is refused (`CheckError::Unmeasured`). (5) `CheckError` has three more values and is `#[non_exhaustive]`: a match on it names them and carries a wildcard arm. (6) A proof taken out of a state's record carries no length: a measured state takes it, and `Headers::check`, `doubts::may_enter` and an unmeasured state refuse it. (7) `Tracker::restore` answers `Result<Option<State>, CheckError>` where it answered `Option<State>`: a host that matched the `Option` stops compiling, and a bare `tracker.restore(s);` compiles with a warning and the host never sees the fault, so read the `Result`. `Err(AmbiguousLength)` means the tracker moved (the row is held, its proof unsaid, and the state it replaced is dropped); `Err(LengthMismatch { .. })` means nothing moved (the row passed in is dropped); a host that wants either value clones it before the call. (8) The stored rows. 0.9.0-beta.10 writes compact version 1, and a version 1 row restores unmeasured, as the state it restored to before: a `mined` row restores `mined`, suspect, with `Reask::Recheck` due, and nothing more is asked of it; it was written before the crate measured a transaction, so a host that holds its bytes hands them to `State::measure` before it serves the inclusion (at 64 bytes the call answers `AmbiguousLength` and the proof is unsaid). No published release wrote version 2. A version 2 row reads its last field: a row measured at 64 with no stored proof restores measured at 64 and refuses every proof; a length of 64 beside a stored proof is refused, `CompactError::Evidence(CheckError::AmbiguousLength)`; and version 2 bytes that end before the field are `CompactError::Truncated`.
+
+```rust
+// 0.9.0-beta.10: a proof from a txid alone. No longer compiles.
+let proof = Proof::new(txid.clone(), path)?;
+// This line, where the host holds the transaction: the crate hashes and measures.
+let proof = Proof::new(&raw_tx, path)?; // Err(AmbiguousLength) at 64 bytes
+assert_eq!(proof.txid(), txid);
+// This line, where the host holds a txid and a length read from the bytes.
+let proof = Proof::with_stated_len(&txid, stored_len, path)?;
+```
+
+```rust
+// 0.9.0-beta.10: the replaced state, or none. No longer compiles.
+if let Some(old) = tracker.restore(state) { /* ... */ }
+// This line: each road read.
+match tracker.restore(state) {
+    Ok(old) => { /* as before */ }
+    Err(CheckError::AmbiguousLength) => { /* moved: read tracker.get(txid) */ }
+    Err(CheckError::LengthMismatch { measured, offered }) => { /* nothing moved */ }
+    Err(fault) => { /* a fault a later release adds */ }
+}
+```
+
 ### Added: the transaction's measured length on the tracked state (GHSA-jjhc-7hvh-c3hm, BRC-237)
 
 A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC-237's condition for an anchor; bsv-rs enforces it in its own verifier, its public advisory GHSA-jjhc-7hvh-c3hm). This crate's `Proof` holds a txid and the crate compares the root itself, so the crate measures the transaction. This entry is the measure on the tracked state and in the stored bytes; `Proof::new` is untouched by it. Every item is ahead of the Lean: bsv-stack-lean `lean/Tracker.lean` at `9a727a64` has no such field yet (its name there will be `State.txLen`); the rule's words are its `docs/DECISIONS-2026-10-19.md` 32.13.
@@ -124,6 +150,13 @@ A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC
 - The generators of `tests/properties.rs` and `tests/compact.rs` draw the same subject, both constructors and the measure; the four properties and the compact round trip keep their names and also read the length; the prefix test runs over the generator.
 - Three goldens in `tests/compact_golden.rs`: `measured_unknown` (`01bf01`), `measured_at_64` (built, `0140`) and `mined_measured_by_its_proof` (`01bf01`), each beside an unmeasured twin whose bytes differ in the last field alone.
 - `docs/VERIFICATION.md` records each property beside its proposed name, the witness's two tails, and twelve faults planted in the length arms, each failing some of these tests.
+
+### Added: the pages of the length rule (GHSA-jjhc-7hvh-c3hm, BRC-237)
+
+- `docs/SPEC.md`, a section "The length of a transaction": every item of the rule beside the Lean name it would mirror, each marked ahead of the Lean (bsv-stack-lean at `9a727a64`, `docs/DECISIONS-2026-10-19.md` 32.13); the proof door's pairings and the competitor door; the fault roads, which the Lean's machine has no step for; `Tracker::restore`'s two error roads, what each drops, and why one takes the row and the other moves nothing; and what the length rule does not close.
+- `README.md`, "Evidence and host obligations": the host's duties under the rule, with an example that runs as a doc test.
+- `docs/DOUBTS.md` and `docs/VERIFICATION.md`: a received coin's proven ancestor is `State::measured(bytes)` stepped with a proof built by `Proof::new(bytes, path)`, since the host holds the ancestor's bytes. `docs/VERIFICATION.md` says that a `compile_fail` block naming an error code is checked for that code on nightly alone.
+- `Tracker::restore`'s doc says what each error road drops. No line of code moves.
 
 ## [0.9.0-beta.11] - 2026-11-28
 
