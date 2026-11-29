@@ -495,7 +495,7 @@ enum Mode {
 /// What the replay of one trace gives.
 enum Ran {
     /// The state, and the crate's errors along the trace.
-    State(State, Vec<String>),
+    State(Box<State>, Vec<String>),
     /// Under `Mode::Door`, a step outside `stepRecheck_eq_step`'s premise:
     /// a `conflicted` word met a chain event or a recheck.
     Uncovered(String),
@@ -538,7 +538,7 @@ impl Ctx<'_> {
                 errors.push(format!("the step {} answered {e:?}", step[1]));
             }
         }
-        Ok(Ran::State(s, errors))
+        Ok(Ran::State(Box::new(s), errors))
     }
 
     /// What a row expects, against the state after its trace: `Ok(false)`
@@ -550,7 +550,7 @@ impl Ctx<'_> {
         let (what, want) = expect.iter().next().unwrap();
         let other = |trace: &Value| -> Result<Option<State>, String> {
             match self.run(trace)? {
-                Ran::State(t, _) => Ok(Some(t)),
+                Ran::State(t, _) => Ok(Some(*t)),
                 Ran::Uncovered(_) => Ok(None),
             }
         };

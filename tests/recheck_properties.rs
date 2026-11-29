@@ -629,8 +629,10 @@ fn rootGone_iff_competitor_stale() {
                     .find(|&n| txid_of(&tx_bytes(n, 191)) == r.txid())
                     .unwrap();
                 let mut sx = State::measured(&tx_bytes(n, 191));
-                let mut then = TestHeaders::default();
-                then.tip = c.height();
+                let mut then = TestHeaders {
+                    tip: c.height(),
+                    ..TestHeaders::default()
+                };
                 then.headers.insert(c.height(), c.header().clone());
                 sx.step(
                     &latch(),
