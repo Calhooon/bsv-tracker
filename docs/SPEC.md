@@ -1,21 +1,22 @@
 # Mapping to the executable charter
 
-[SRC] All Lean citations on this page refer to `bsv-stack-lean@f95520fcd85e066ec341faffa9dd8f1f8f35a37e lean/Tracker.lean`, apart from the section "The length of a transaction", which names its own commit. The charter is `docs/charters/tracker.md` at the same pin. The Rust projection is an implementation under test, not a new node rule.
+[SRC] All Lean citations on this page refer to `bsv-stack-lean@a7ef91de104944e3b02c920a935e8549c19dcc89 lean/Tracker.lean` (blob `c2a6045a`), apart from the section "The length of a transaction", which names its own commit. The charter is `docs/charters/tracker.md` at the same pin. The Rust projection is an implementation under test, not a new node rule. `tests/vectors/tracker/rows_of_record.json` names the same commit and blob as its source.
 
 | definition | Rust surface | reading |
 |---|---|---|
-| `State.init` | `State::new` | private state prevents direct writes |
-| `hintWord`, `agrees`, `onHint`, lines 252, 259, 270 | `State::on_hint` | three upward hint moves, newest received hint, agreeing hint keeps pending trigger |
-| `onHost`, line 295 | `State::on_host` | build and abandon only in the host tier; spend and age produce triggers |
-| `onProof`, line 306 | `State::on_proof`, `Headers::check` | reduce a real SDK path, bind the txid, match the active header, keep it |
-| `onCompetitor`, line 320 | `State::on_competitor` | the host identifies a competing input spend; a mined word stands and re-asks |
-| `recheck`, line 334 | `State::recheck` | matching root clears suspect and the completed trigger, mismatch makes stale, unavailable keeps word |
-| `onReorg`, `onFork`, lines 346, 353 | `State::on_chain` | at-or-above comparison bounds the words; a reorg or an invalidation runs `recheck`, stale only when the stored root is not the active header's root (ruling (5), 2026-10-20 19:4xZ) |
-| `onInvalidated`, line 361 | `State::on_chain` | match the checked header hash; keep the old evidence |
-| `onChain`, line 370 | `State::on_chain`, `Tracker::on_chain` | tip touches suspect only; frozen and tipAge move no word |
-| `onVerdict`, line 385 | `State::on_verdict` | mined proof outranks a node's mempool verdict; new competitors precede old ones |
-| `step`, `run`, lines 398, 406 | `State::step`, sequential calls | headers are a snapshot per input, with no internal effect loop |
-| `reorgReask`, line 705 | `Tracker` mined-height range index | exactly affected txids, bounded by what the host tracks |
+| `State.init`, line 296 | `State::new` | private state prevents direct writes |
+| `hintWord`, `agrees`, `onHint`, lines 312, 323, 338 | `State::on_hint` | upward hint moves only (`built` or `handed` to `announced` or `seen`, `announced` to `seen`), newest received hint, agreeing hint keeps pending trigger, a hint that moves the word empties the list of instances |
+| `onHost`, line 432 | `State::on_host` | build, abandon, hand-over, discharge and the end of a hold only in the host tier; spend, age and the re-announce produce triggers |
+| `onProof`, line 446 | `State::on_proof`, `Headers::check` | reduce a real SDK path, bind the txid, match the active header, keep it; a proof that writes `mined` empties the list of instances |
+| `onCompetitor`, line 490 | `State::on_competitor` | the host identifies a competing input spend; the tracked txid itself is refused; a checked competitor goes on the record of the conflict; a mined word stands and re-asks |
+| `recheck`, line 507 | `State::recheck` | matching root clears suspect and the completed trigger, mismatch makes stale, unavailable keeps word |
+| `onReorg`, `onFork`, lines 528, 535 | `State::on_chain` | at-or-above comparison bounds the words; a reorg or an invalidation runs `recheck`, stale only when the stored root is not the active header's root (ruling (5), 2026-10-20 19:4xZ) |
+| `onInvalidated`, line 545 | `State::on_chain` | match the checked header hash; keep the old evidence |
+| `onChain`, line 553 | `State::on_chain`, `Tracker::on_chain` | tip touches suspect only; frozen and tipAge move no word |
+| `onVerdict`, line 586 | `State::on_verdict` | mined proof outranks a node's mempool verdict; new competitors precede old ones and go on the record with no proof |
+| `step`, `run`, lines 600, 608 | `State::step` with `Params::recheck_conflicted` off, sequential calls | headers are a snapshot per input, with no internal effect loop |
+| `stepRecheck`, `runRecheck`, lines 2462, 2471 | `State::step` with `Params::recheck_conflicted` on | the machine with the door: see "The tenth word and the record of a conflict" |
+| `reorgReask`, line 1215 | `Tracker` mined-height range index | exactly affected txids, bounded by what the host tracks |
 
 [D] Differences of representation: real owned BRC-74 paths replace Lean's reduced `(height, root)`; `Mined` wraps an immutable checked capability and derives its height; the capability and state's record share an allocation. Header and proof failures add a returned `CheckError` after the Lean-compatible re-ask update. Header freshness and tip coherence are host obligations; checking a proof above the host's tip fails closed. The retained depth is a snapshot annotation, not a Lean word field. Rust heights and times are finite. An overflowing age deadline remains not due, matching the natural-number comparison. Raw `Verdict` metadata is retained beside its reduced hint and never read by evidence transitions.
 
@@ -23,25 +24,85 @@
 
 [X] `cached_host_check_cannot_bypass_fail_closed_snapshot_lookup` exercises a host returning an old capability from its `check` override while current header lookups fault. Own and competitor proofs fail closed. Transitions wrap the host's snapshot methods and invoke the default `Headers::check`, preserving the single capability constructor and current-snapshot check.
 
-`mined_implies_checked_proof` checks every prefix of randomized evidence, hint and host traces. A mined word's stored path is for its own txid and height, computes the retained header's merkle root, and has positive depth. The only writing transition constructs both the word and retained record from the same checked capability. This corresponds to the invariant at Lean lines 666-670. It does not establish that the host's header snapshot is the node's active chain.
+`mined_implies_checked_proof` checks every prefix of randomized evidence, hint and host traces. A mined word's stored path is for its own txid and height, computes the retained header's merkle root, and has positive depth. The only writing transition constructs both the word and retained record from the same checked capability. This corresponds to the invariant `Evidenced` at Lean lines 617-619. It does not establish that the host's header snapshot is the node's active chain.
 
 `stale_iff_header_inactive` (0.7.0, in place of `reorg_reasks_at_or_above`; ruling (5) of 2026-10-20 19:4xZ) generates registries containing mined and unmined words at random heights and a new branch that moves the roots at a random subset of the heights at or above the fork. It compares the indexed result set to the exact at-or-above set, asserts stale plus the reorg trigger for every selected word whose root moved, full state equality for every selected word whose root holds, and full state equality for every other transaction. This exercises `reorg_spares_below`, `reorg_spares_unmined`, `reorgReask_only`, the bound and the stale-by-the-root rule.
 
 `hint_changes_no_chain_word` inserts random hints into random evidence and host traces. It compares chain words, retained evidence and suspect marks before and after each hint, and checks that any changed hint-tier word is one of the three allowed moves. This is the charter's theorem (iii), including the no-new-claim half.
 
-`same_evidence_same_word` feeds two instances identical evidence and header snapshots but independently generated hints and host acts around each evidence input. It compares the chain words, evidence and suspect marks after every prefix. It intentionally does not compare `Announced` with `Seen`, matching `Word.chain` and theorem (iv).
+`same_evidence_same_word` feeds two instances identical evidence and header snapshots but independently generated hints and host acts around each evidence input. It compares the chain words, evidence and suspect marks after every prefix. It intentionally does not compare `Announced` with `Seen`, matching `Word.chain` and theorem (iv). It runs over the latch alone: the Lean states theorem (iv) of `step`, and over the door two hosts agree on the word only where they hold the same record (`sameViewOtherRecord`, line 3365). `mined_implies_checked_proof`, `stale_iff_header_inactive` and `hint_changes_no_chain_word` run each trace under both machines.
 
 [X] Each property has 256 cases with an explicit deterministic ChaCha seed, failure persistence disabled, and random trace lengths up to 79 inputs. The full local results are in `VERIFICATION.md`. These Rust checks are not a formal Lean refinement proof or an execution of the Lean evaluator; that link remains unverified [D].
 
 ## Landed recheck rule
 
-[SRC] The earlier stack pin retained a successful recheck's trigger. At the final pin, `lean/Tracker.lean:340` clears `reask` along with `suspect`, matching the charter and scenario table. [X] The crate follows this rule; `successful_recheck_clears_completed_spend_and_fork_triggers` failed on the old Rust transition, then passed after the correction. Unavailable headers continue to keep the mined word and schedule `Recheck`.
+[SRC] An earlier stack pin retained a successful recheck's trigger. At this page's pin, `lean/Tracker.lean:512` clears `reask` along with `suspect`, matching the charter and scenario table. [X] The crate follows this rule; `successful_recheck_clears_completed_spend_and_fork_triggers` failed on the old Rust transition, then passed after the correction. Unavailable headers continue to keep the mined word and schedule `Recheck`.
 
 [D] The new #31 spendability predicate and host confirmation-depth policy remain host adapter work under this lane's integration exclusion. `Params` holds the age threshold and, as the Lean's `Params.spendDepth`, the host's spend depth, which `doubts::spendable_eff` reads (for #51).
 
 ## The doubts
 
 [SRC] `bsv_tracker::doubts` mirrors `lean/Headers/Doubts.lean` and `lean/Headers/Host.lean` of the stack, not `lean/Tracker.lean`, and sits beside the reducer above, never inside it. Its page is [DOUBTS.md](DOUBTS.md): every public item beside the Lean name it mirrors at the stack's commit, the stored form, the printed line, the feed's named number and the snapshot, what is not mirrored, and the test of record.
+
+## The tenth word and the record of a conflict (for #56 and #47)
+
+[SRC] Mirrored from `lean/Tracker.lean` at this page's pin: the section "The word `handed`" and the definitions it names, and the section "The recheck of `conflicted`" from line 2361 to `runRecheck`. The tests of record replay the namespaces `Tracker.HandedRows` and `Tracker.LeafRows` under the machine each row's source runs it in (`tests/tracker_rows.rs`), and the theorems of both sections are properties under their names (`tests/handed_properties.rs`, `tests/recheck_properties.rs`; `docs/VERIFICATION.md` records each beside its theorem).
+
+### The items
+
+| Lean | Rust surface | new or changed | what the crate answers |
+|---|---|---|---|
+| `Word.handed`, line 106 | `Word::Handed` | new (a break: `Word` is not `#[non_exhaustive]`) | the bytes left the host's hands for named instances and none has answered; `Word::chain` answers `None` |
+| `State.handedTo`, line 283 | `State::handed_to() -> &[HandedTo]`; `HandedTo { instance, at }`, `#[non_exhaustive]`, `HandedTo::new`, a serde form | new | the instances handed the bytes and not discharged, each with its latest hand-over's time, in the order of each instance's earliest hand-over |
+| `HostAction.handOver`, `onHandOver`, `renew`, `clearReannounce`, lines 392, 379, 385 | `HostAction::HandOver { instance, at }` | new | `unknown`, `built`, `handed`: `handed`, the instance added at the end or its time renewed in its place, a pending `Reask::Reannounce` cleared; `abandoned`: the state whole; any other word: only a pending `Reannounce` cleared |
+| `HostAction.discharge`, `onDischarge`, line 402 | `HostAction::Discharge { instance }` | new | from `handed`, the instance leaves the list (compared with the hand-over's `instance`, never a hint's `source`), and the word is `built` when the list is empty; any other word untouched |
+| `HostAction.endHold`, `onEndHold`, line 411 | `HostAction::EndHold` | new | `unknown`, `built`, `handed`: `abandoned`, the list emptied, a pending `Reannounce` cleared; any other word untouched. A received payment's act: the crate cannot see where a transaction came from |
+| `abandonWord`, line 351 | `HostAction::Abandon` | unchanged | refused from `handed` |
+| `oldestHandOver`, `handedDue`, `onTick`, lines 417, 421, 427 | `HostAction::Tick` | changed | the age re-ask as before; else `Reask::Reannounce` on `handed` when the oldest hand-over plus the age threshold is at most the tick's time (checked addition); never on `built` |
+| `Reask.reannounce`, line 232 | `Reask::Reannounce`, label `reannounce`, compact re-ask tag `7` | new | post the bytes again to each instance on the list; never a proof request |
+| `hintWord`, `onHint`, lines 312, 338 | `State::on_hint` | changed | `handed` to `announced` on an acceptance or a courier's mempool presence, to `seen` on a sighting; a hint that moves the word empties the list; no hint lowers `handed` |
+| `onProof`, `verdictHanded`, lines 446, 580 | `Evidence::Proof`, `NodeVerdict` | changed | a proof that writes `mined` and a node's `rejected` empty the list; a node's `conflicted` and a competitor's proof keep it |
+| `spendable`, line 1675 | `doubts::guard`'s rule arm | changed (one arm) | `handed` is spendable under a rule that allows it and under no other, and reads no header |
+| `structure Competitor`, `Competitor.standing`, lines 271, 2380 | `Competitor`: private fields, readers `txid()`, `tx_len()`, `checked()`, `gone()`, `standing()`; no public constructor, no serde | new | a competitor on the record: its checked proof and header, or none for one a node named; whether a recheck found its root gone. `tx_len()` is the length section's (ahead of the Lean) |
+| `State.rivals`, `State.prior`, line 283 | `State::rivals() -> &[Competitor]` (the newest at the front), `State::prior() -> Option<&Word>` | new | the record of the conflict, beside and never in the evidence, kept with its marks after the word leaves `conflicted`; the word held when the conflict began |
+| `onCompetitor`, `conflictWord`, `keptRivals`, `keptPrior`, lines 490, 464, 470, 476 | `Evidence::Competitor` | changed | in order: the tracked txid itself is refused (`CheckError::TxidMismatch`, `Reask::ProofFailed`, the word and the record untouched; `competitor_is_another`, line 2963); a proof not built from the competitor's bytes is refused (`CheckError::Unmeasured`, the length section); then the header check. A checked competitor on a word that is not `mined` writes `conflicted` with itself at the front and goes on the record with its proof; a conflict that begins starts its own record and keeps the word of its moment as the prior word; a competitor that joins keeps both |
+| `onVerdict`, `verdictRivals`, `verdictPrior`, lines 586, 569, 574 | `NodeVerdict::Conflicted`, `NodeVerdict::Rejected` | changed | `conflicted` puts its competitors at the front of the word and of the record, with no proof, and keeps the prior word as a competitor's proof does; `rejected` leaves the record and the prior word; a `mined` word only re-asks |
+| `rootGone`, `unanswered`, `markGone`, lines 2384, 2393, 2399 | inside the recheck of the conflict | new | a competitor's root is gone exactly when a header is there at its proof's height with another root (`rootGone_iff`); no header and a headers fault are not gone |
+| `leaveWord`, line 2407 | inside the recheck | new | `seen` returns as `announced`; `mined`, `conflicted` or no prior word read `unknown`; every other word as it was |
+| `recheckConflict`, line 2419 | `Evidence::Recheck` and the chain events below, on a `conflicted` word, under the door | new | an empty record: nothing. Every competitor gone: `leave_word(prior)`, the record kept and marked, `Reask::CompetitorGone` naming the word's competitors, the suspect mark cleared, the list kept only when the word returned to is `handed`. A standing competitor unanswered: `conflicted` on the standing ones, `Reask::Recheck`, the mark as it was, and the fault of the unanswered competitor nearest the front. Else `conflicted` on the standing ones, the marks cleared |
+| `rivalAtOrAbove`, `rivalCheckedAgainst`, `onChainConflict`, lines 2437, 2444, 2452 | `Evidence::Chain` on a `conflicted` word, under the door | new | a reorg at or below a standing competitor's height marks and rechecks; an invalidation of a standing competitor's checked header marks and rechecks; a fork at or below one marks it with `Reask::Fork`; a tip rechecks a marked word |
+| `Reask.competitorGone`, line 232 | `Reask::CompetitorGone { competitors }`, label `competitor_gone`, compact re-ask tag `8` | new | fetch the tracked transaction's proof and the named competitors' again |
+| `conflictedAtOrAbove`, `conflictReask`, `conflictReads`, lines 3120, 3125, 3129 | `Tracker::on_chain`, two indexes of the `conflicted` words (their standing checked competitors' heights and headers) | changed, under the door alone | the selection adds those words after the `mined` ones, no txid twice; one header read per standing competitor with a proof (`conflictReads_le`); with the door off the selection and every output are the latch's |
+| (the choice of machine) | `Params::recheck_conflicted: bool`, `false` in `Params::new`; `Params::with_recheck_conflicted` | new (`Params` is `#[non_exhaustive]`) | which of `step` and `stepRecheck` the host runs |
+
+`State`'s equality compares the list of instances, the record and the prior word. The compact form carries all three (version 2; `src/compact.rs`'s module page is its table): a version 1 row reads as the same state with the list and the record empty and no prior word.
+
+### The two machines
+
+The Lean keeps two functions, `step` and `stepRecheck`, equal on every input but a chain event or an executed recheck that finds a `conflicted` word (`stepRecheck_eq_step`, line 2705). The crate is one `State::step` that reads `Params::recheck_conflicted`, so a host chooses once, in the parameters every entry point already carries (`State::step`, `Tracker::apply`, `Tracker::on_chain`).
+
+- **The latch**, the default (`false`, the Lean's `step`). A `conflicted` word stays `conflicted` under every chain event and recheck (`step_conflicted_latched`, line 2671). It leaves only by the transaction's own checked proof, which writes `mined` from any word (`returned_then_mined`), or by a node's `rejected`.
+- **The door** (`true`, the Lean's `stepRecheck`). A `conflicted` word meeting `Evidence::Chain` or `Evidence::Recheck` goes through the recheck of the conflict; every other input is the latch's step. The recheck reads the host's header at each standing competitor's height that carries a proof, one read each, and nothing more: no depth, no doubt and no clock. What starts it is a row of the feed or the host's executed recheck, never a timer.
+
+Both machines answer the length rule, the refusal of the tracked txid as its own competitor, and every arm of the tenth word alike. A host turns the door on only when its own rules for a returned word are ready: a coin it released while the payment read `conflicted` is still released after the return unless the host locks it back.
+
+### What the crate does that the stack's model does not mirror yet
+
+- **The named join** `[AHEAD OF THE LEAN]`. When a competitor's proof or a node's `conflicted` verdict joins a `conflicted` word, each id of the word's list with no entry on the record goes on it as a named competitor, after the entries the record holds, before the joiner is entered (`name_the_unrecorded`). Only a row restored from version 1 bytes, whose record is empty, lists such an id; its competitors then stand as named ones, so under the door that row never leaves by a chain event or a recheck. `keptRivals` keeps the joining competitor alone and has no such step. Every transcribed row starts from the initial state, so none reaches it: the crate's own tests pin it (`docs/VERIFICATION.md`).
+- **One row of `LeafRows` cannot be written in the crate's types** (`leaf.4`, "A competitor named C with X's proof", line 3104). `Evidence::Competitor(Proof)` names the competitor by the txid its proof is bound to, so a proof of another leaf cannot be offered for C. The replay lists it by name as not spelled.
+- **The crate's split and resolved split under the door.** The stack's `ChainEvent` has no split. The crate's split meets a `conflicted` word as a fork, and its resolved split as the tip of a marked word at or below a standing competitor, as both meet a `mined` word.
+- **The door's fault.** The Lean's machine answers no error. The crate writes the state and then answers `CheckError::Unavailable(h)` or `CheckError::Headers(e)` for the unanswered standing competitor nearest the front of the record, as its `recheck` does for a `mined` word.
+- **A competitor's length** (`Competitor::tx_len`) and the competitor door's refusal of a proof not built from its bytes: the length section's, ahead of a Lean that holds no length.
+- **Theorem (iv) over the door.** `same_evidence_same_word` is stated of `step`; over the door two states can agree on `view` and hold different records (`sameViewOtherRecord`), so the crate promises that two hosts agree on the word under the door only where they hold the same record.
+
+### What a host must know
+
+- **A repeated verdict grows the state.** A node's `conflicted` verdict puts its ids at the front of the word's list and of the record whether or not they are there already, as the Lean's `verdictWord` and `verdictRivals` do; a competitor's proof offered twice is entered twice. A host feeds a node's verdict once per verdict it obtained, not on every poll.
+- **A `Reask::Reannounce` can outlive its word.** A hint that raises `handed` to `announced` or `seen` empties the list and keeps a pending re-ask, as the Lean's `onHint` does; the re-ask then names no instance to post to. The host posts nothing for it; the next hand-over, or any later re-ask, replaces it.
+- **`HostAction::EndHold` is never fed for a transaction of the host's own.** The crate cannot tell, and moves `unknown`, `built` and `handed` to `abandoned` for whatever it is fed.
+- **`Evidence::Competitor` takes what the host has shown.** The hash of the competitor's bytes is the crate's check; that those bytes spend an input of the tracked transaction is the host's, which the crate cannot see. A competitor known only by someone's word is a hint or a node's verdict.
+- **An `Err` from `Tracker::restore` has two meanings**, and a host that overrides `Headers::check` takes over the refusal of a proof that carries no length: the length section says both.
+- **A restore marks a `mined` word suspect and a `conflicted` one not.** A `conflicted` row restores exactly, its record and its stored mark as written. Under the door a host that wants it read against today's headers feeds it `Evidence::Recheck`.
 
 ## The length of a transaction
 
