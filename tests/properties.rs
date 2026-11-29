@@ -6,7 +6,10 @@
 //! of 63, 64, 65 or 191, born measured or from its txid), its own proofs by
 //! either constructor at a length that agrees with it or not, and the measure
 //! act at random places (GHSA-jjhc-7hvh-c3hm, BRC-237); the length rule's own
-//! statements are `tests/length_properties.rs`.
+//! statements are `tests/length_properties.rs`. The host acts include the
+//! three of the hand-over (for #56): a hand-over to one of three instances,
+//! a discharge, the end of a hold; the word `handed`'s own statements are
+//! `tests/handed_properties.rs`.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(
@@ -68,12 +71,15 @@ fn status(code: u8, height: u32, observed: u64) -> Input {
     )
 }
 
+/// Every host act: the four of before and the three of the hand-over (for
+/// #56), to one of three instances, at the act's time.
 fn host(code: u8, observed: u64) -> Input {
-    Input::Host(match code % 4 {
+    Input::Host(match code % 7 {
         0 => HostAction::Build,
         1 => HostAction::Abandon,
         2 => HostAction::SpendAttempt,
-        _ => HostAction::Tick(observed),
+        3 => HostAction::Tick(observed),
+        k => hand_act(k - 4 + 3 * (code / 7), observed),
     })
 }
 
@@ -188,6 +194,8 @@ fn mined_implies_checked_proof() {
                     );
                     prop_assert!(checked.depth() >= 1);
                     prop_assert!(s.tx_len() != Some(AMBIGUOUS_TX_LEN));
+                    // A proof that writes `mined` leaves no instance named.
+                    prop_assert!(s.handed_to().is_empty());
                 }
             }
             Ok(())
@@ -324,8 +332,13 @@ fn hint_changes_no_chain_word() {
                 if s.word() != before.word() {
                     prop_assert!(matches!(
                         (before.word(), s.word()),
-                        (Word::Built, Word::Announced | Word::Seen) | (Word::Announced, Word::Seen)
+                        (Word::Built | Word::Handed, Word::Announced | Word::Seen)
+                            | (Word::Announced, Word::Seen)
                     ));
+                    // A hint that moves the word empties the list.
+                    prop_assert!(s.handed_to().is_empty());
+                } else {
+                    prop_assert_eq!(s.handed_to(), before.handed_to());
                 }
             }
             Ok(())

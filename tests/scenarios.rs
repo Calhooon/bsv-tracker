@@ -292,3 +292,46 @@ fn contract_4_served_proof_tracker_projection() {
     step(&mut s, &h, Input::Host(HostAction::Tick(1_000)));
     mined(&s, 102);
 }
+
+/// W4 of bsv-stack-lean's `docs/p0/tracker-handed-proof-2026-11-27.md`, the
+/// abort during a post in flight (the rows `W4` of `lean/Tracker.lean`'s
+/// `HandedRows`; for #56). The hand-over is written before the bytes leave,
+/// so the abort that races the post is refused and the take that answers it
+/// reads `announced`. Without the hand-over (the machine before #56) the same
+/// abort and take ended `abandoned` for good:
+/// `build`, `abandon`, a take: `abandoned`.
+#[test]
+fn abort_during_a_post_in_flight_is_refused() {
+    let h = TestHeaders::default();
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(
+        &mut s,
+        &h,
+        Input::Host(HostAction::HandOver {
+            instance: "arc".into(),
+            at: 1,
+        }),
+    );
+    step(&mut s, &h, Input::Host(HostAction::Abandon));
+    assert_eq!(s.word(), &Word::Handed);
+    assert_eq!(s.handed_to(), &[HandedTo::new("arc", 1)]);
+    step(
+        &mut s,
+        &h,
+        Input::Hint(Hint::new("arc", HintStatus::Accepted, 3)),
+    );
+    assert_eq!(s.word(), &Word::Announced);
+    assert!(s.handed_to().is_empty());
+
+    // The trace before the hand-over: the abort wins and the take is late.
+    let mut old = State::new(hash(1));
+    step(&mut old, &h, Input::Host(HostAction::Build));
+    step(&mut old, &h, Input::Host(HostAction::Abandon));
+    step(
+        &mut old,
+        &h,
+        Input::Hint(Hint::new("arc", HintStatus::Accepted, 3)),
+    );
+    assert_eq!(old.word(), &Word::Abandoned);
+}

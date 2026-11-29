@@ -344,3 +344,21 @@ impl Subject {
         }
     }
 }
+/// The instances a generator hands the bytes to, and (the last) one it never
+/// hands them to, for a discharge of an instance not on the list.
+pub const INSTANCES: [&str; 4] = ["arc", "taal", "gorilla", "nobody"];
+/// The three acts of the hand-over (for #56), as a generator draws them:
+/// `code % 3` picks a hand-over to one of the three instances handed to, a
+/// discharge of one of the four, or the end of a hold, at the host's time
+/// `at`.
+pub fn hand_act(code: u8, at: u64) -> HostAction {
+    let instance = INSTANCES[usize::from(code / 3) % 4].to_owned();
+    match code % 3 {
+        0 => HostAction::HandOver {
+            instance: INSTANCES[usize::from(code / 3) % 3].to_owned(),
+            at,
+        },
+        1 => HostAction::Discharge { instance },
+        _ => HostAction::EndHold,
+    }
+}

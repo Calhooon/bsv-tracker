@@ -69,7 +69,7 @@ fn input(h: &mut TestHeaders, subject: &Subject, code: u8, height: u32, n: u64) 
     h.fault = false;
     let own = subject.own(height, n, (n >> 3) as u8);
     let other = competitor(2, height, n);
-    match code % 14 {
+    match code % 17 {
         0 | 1 => {
             h.insert(&own, u64::from(height));
             Input::Evidence(Evidence::Proof(own))
@@ -92,6 +92,8 @@ fn input(h: &mut TestHeaders, subject: &Subject, code: u8, height: u32, n: u64) 
         10 => Input::Host(HostAction::SpendAttempt),
         11 => Input::Host(HostAction::Tick(n + 1_000)),
         12 => Input::Host(HostAction::Abandon),
+        // The three acts of the hand-over (for #56), at the trace's time.
+        k @ 14..=16 => Input::Host(hand_act(k - 14 + 3 * (code / 17), n % 1_000)),
         _ => Input::Hint(status(n as u8, height, n)),
     }
 }
@@ -132,6 +134,7 @@ fn build(kind: u8, trace: Vec<(u8, u32, u64, u8)>) -> State {
 fn compact_round_trip_over_256_random_states() {
     let mined = Cell::new(0);
     let (measured_mined, at_64, unmeasured) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    let (handed, conflicted_held) = (Cell::new(0), Cell::new(0));
     runner()
         .run(&states(), |(kind, trace)| {
             let s = build(kind, trace);
@@ -149,6 +152,16 @@ fn compact_round_trip_over_256_random_states() {
                 }
                 Some(_) => {}
             }
+            // The list of instances (for #56): beside `handed`, and kept
+            // beside `conflicted` for its return.
+            match s.word() {
+                Word::Handed => handed.set(handed.get() + 1),
+                Word::Conflicted { .. } if !s.handed_to().is_empty() => {
+                    conflicted_held.set(conflicted_held.get() + 1)
+                }
+                _ => {}
+            }
+            prop_assert_eq!(restored.handed_to(), s.handed_to());
             if let Word::Mined(m) = s.word() {
                 mined.set(mined.get() + 1);
                 // The word and its record come back; the recheck falls due.
@@ -179,6 +192,8 @@ fn compact_round_trip_over_256_random_states() {
         ("measured mined", measured_mined.get()),
         ("measured at 64", at_64.get()),
         ("unmeasured", unmeasured.get()),
+        ("handed", handed.get()),
+        ("conflicted keeping its instances", conflicted_held.get()),
     ] {
         assert!(n > 0, "{what}: none");
     }
