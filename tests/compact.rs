@@ -231,6 +231,114 @@ fn compact_round_trip_over_256_random_states() {
     }
 }
 
+/// A version 1 `conflicted` row on `hash(9)` for the subject's txid, as a
+/// published release wrote it: the version, the txid (34 bytes, from the
+/// subject's own bytes), word tag 7 with its one id, then version 1's five
+/// empty fields. It restores with an empty record and no prior word.
+fn version_1_conflicted_of(subject: &Subject) -> State {
+    let born = subject.state().to_compact();
+    let mut v1 = vec![1];
+    v1.extend_from_slice(&born[1..34]);
+    v1.extend_from_slice(&[7, 1, 0]);
+    v1.extend((0..32).map(|i| u8::from_str_radix(&hash(9)[2 * i..2 * i + 2], 16).unwrap()));
+    v1.extend_from_slice(&[0; 5]);
+    let s = State::from_compact(&v1).unwrap();
+    assert_eq!(s.txid(), subject.txid);
+    assert!(s.rivals().is_empty());
+    s
+}
+
+/// The ids of a `conflicted` word's list and the ids standing on its record
+/// are one set, unless the record is empty (a restored version 1 row that
+/// nothing has joined, whose word is still the row's own).
+fn word_and_record_agree(
+    s: &State,
+    restored_untouched: Option<&Word>,
+) -> Result<(), TestCaseError> {
+    if let Word::Conflicted { competitors } = s.word() {
+        if s.rivals().is_empty() {
+            prop_assert_eq!(Some(s.word()), restored_untouched);
+        } else {
+            let listed: std::collections::BTreeSet<&str> =
+                competitors.iter().map(String::as_str).collect();
+            let standing: std::collections::BTreeSet<&str> = s
+                .rivals()
+                .iter()
+                .filter(|r| r.standing())
+                .map(Competitor::txid)
+                .collect();
+            prop_assert_eq!(listed, standing);
+        }
+    }
+    Ok(())
+}
+
+/// For #47: over the round trip's generator, every other case born as a
+/// restored version 1 `conflicted` row, each step under the door or the latch
+/// (the hint byte picks), and the door's reorg at random places as `build`
+/// feeds it: after every step the word and the record name the same
+/// competitors, unless the record is empty. A restored row that a competitor
+/// or a verdict joins puts the row's own competitors on the record as named.
+#[test]
+fn a_conflicted_word_and_its_record_name_the_same_competitors() {
+    let (restored_rows, joined, returned_from_a_row) = (Cell::new(0), Cell::new(0), Cell::new(0));
+    runner()
+        .run(&states(), |(kind, trace)| {
+            let subject = Subject::of(kind);
+            let from_row = kind % 2 == 1;
+            let mut s = if from_row {
+                restored_rows.set(restored_rows.get() + 1);
+                version_1_conflicted_of(&subject)
+            } else {
+                subject.state()
+            };
+            let row_word = from_row.then(|| s.word().clone());
+            let mut untouched = row_word.clone();
+            let mut h = TestHeaders::default();
+            word_and_record_agree(&s, untouched.as_ref())?;
+            for (code, height, n, hint) in trace {
+                let machine = params().with_recheck_conflicted(hint & 0x80 != 0);
+                let empty_before = s.rivals().is_empty() && untouched.is_some();
+                let i = input(&mut h, &subject, code, height, n);
+                let _ = s.step(&machine, &h, i);
+                if empty_before && !s.rivals().is_empty() {
+                    joined.set(joined.get() + 1);
+                }
+                if !s.rivals().is_empty() || !matches!(s.word(), Word::Conflicted { .. }) {
+                    untouched = None;
+                }
+                word_and_record_agree(&s, untouched.as_ref())?;
+                if hint % 11 == 4 {
+                    let newest = s
+                        .rivals()
+                        .iter()
+                        .find(|r| r.standing())
+                        .and_then(Competitor::checked)
+                        .map(CheckedProof::height);
+                    if let Some(at) = newest {
+                        h.move_root(at, n);
+                        let door = params().with_recheck_conflicted(true);
+                        let _ = s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(at))));
+                        if from_row && matches!(s.reask(), Some(Reask::CompetitorGone { .. })) {
+                            returned_from_a_row.set(returned_from_a_row.get() + 1);
+                        }
+                        word_and_record_agree(&s, untouched.as_ref())?;
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    println!(
+        "restored rows {}, joins on a restored row {}, returns from a restored row {}",
+        restored_rows.get(),
+        joined.get(),
+        returned_from_a_row.get()
+    );
+    assert!(restored_rows.get() > 0, "restored rows: none");
+    assert!(joined.get() > 0, "joins on a restored row: none");
+}
+
 #[test]
 fn every_proper_prefix_is_truncated_and_a_suffix_is_trailing() {
     // Over the generator: every birth, measured or not, and every length

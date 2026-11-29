@@ -869,3 +869,153 @@ fn an_instance_beside_each_word_of_record() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// A version 1 `conflicted` row under the door (for #47): the row the
+// published 0.9.0-beta.10 writes holds the word's list and no record.
+// ---------------------------------------------------------------------------
+
+/// The version 1 row of `conflicted` of record, as a published release wrote
+/// it: the word on `hash(8)` and "Not-An-Id", no record, no prior word.
+fn version_1_conflicted() -> (State, Vec<String>) {
+    let (_, _, v1) = VERSION_1
+        .iter()
+        .find(|(name, _, _)| *name == "conflicted")
+        .unwrap();
+    let restored = State::from_compact(&unhex(v1)).unwrap();
+    assert!(restored.rivals().is_empty());
+    assert_eq!(restored.prior(), None);
+    let listed = vec![hash(8), "Not-An-Id".to_owned()];
+    assert_eq!(
+        restored.word(),
+        &Word::Conflicted {
+            competitors: listed.clone()
+        }
+    );
+    (restored, listed)
+}
+
+/// Z, a checked competitor at 9; headers that carry its root (`hz`) and the
+/// same height with its root moved (`gone`).
+fn z_and_its_headers() -> (Proof, TestHeaders, TestHeaders) {
+    let z = competitor(3, 9, 3);
+    let mut hz = TestHeaders::default();
+    hz.insert(&z, 9);
+    let mut gone = hz.clone();
+    gone.move_root(9, 300);
+    gone.tip = 10;
+    (z, hz, gone)
+}
+
+/// The reader's row. A restored version 1 `conflicted` row, the door on, a
+/// checked competitor Z joins and a reorg then removes Z's root. The word's
+/// competitors from the published row are put on the record as named when Z
+/// joins, so they stand: the word stays `conflicted` on them (Z, gone, leaves
+/// the word's list and stays on the record marked), and no
+/// `Reask::CompetitorGone` is scheduled. Before the cure the record held Z
+/// alone and the word returned to `unknown` with `CompetitorGone`.
+#[test]
+fn a_version_1_conflicted_row_keeps_its_competitors_under_the_door() {
+    let (mut s, listed) = version_1_conflicted();
+    let (z, hz, gone) = z_and_its_headers();
+    let door = params().with_recheck_conflicted(true);
+    s.step(&door, &hz, Input::Evidence(Evidence::Competitor(z.clone())))
+        .unwrap();
+    let mut joined = vec![z.txid().to_owned()];
+    joined.extend(listed.iter().cloned());
+    assert_eq!(
+        s.word(),
+        &Word::Conflicted {
+            competitors: joined.clone()
+        }
+    );
+    let ids: Vec<&str> = s.rivals().iter().map(Competitor::txid).collect();
+    assert_eq!(ids, joined);
+    let proofs: Vec<bool> = s.rivals().iter().map(|r| r.checked().is_some()).collect();
+    assert_eq!(proofs, [true, false, false]);
+    assert_eq!(s.prior(), None);
+    assert_eq!(s.step(&door, &gone, chain_reorg(9)), Ok(()));
+    assert_eq!(
+        s.word(),
+        &Word::Conflicted {
+            competitors: listed.clone()
+        }
+    );
+    let marks: Vec<bool> = s.rivals().iter().map(Competitor::gone).collect();
+    assert_eq!(marks, [true, false, false]);
+    assert_eq!(s.reask(), None);
+    assert!(!s.suspect());
+    // Nothing the door reads moves it again: the published row's
+    // competitors are named, and a named competitor has no root to lose.
+    let held = s.clone();
+    for input in [
+        chain_reorg(0),
+        Input::Evidence(Evidence::Recheck),
+        Input::Evidence(Evidence::Chain(tip(11, 11))),
+    ] {
+        s.step(&door, &gone, input).unwrap();
+    }
+    assert_eq!(s.word(), held.word());
+    assert!(!matches!(s.reask(), Some(Reask::CompetitorGone { .. })));
+    // The record restores whole from the bytes it writes.
+    assert_eq!(State::from_compact(&s.to_compact()).unwrap(), s);
+}
+
+/// The same row with the door off: the latch leaves the joined word whole
+/// under the reorg, as before the cure.
+#[test]
+fn a_version_1_conflicted_row_is_latched_with_the_door_off() {
+    let (mut s, listed) = version_1_conflicted();
+    let (z, hz, gone) = z_and_its_headers();
+    s.step(
+        &params(),
+        &hz,
+        Input::Evidence(Evidence::Competitor(z.clone())),
+    )
+    .unwrap();
+    let mut joined = vec![z.txid().to_owned()];
+    joined.extend(listed);
+    assert_eq!(
+        s.word(),
+        &Word::Conflicted {
+            competitors: joined
+        }
+    );
+    let before = s.clone();
+    assert_eq!(s.step(&params(), &gone, chain_reorg(9)), Ok(()));
+    assert_eq!(s, before);
+}
+
+/// A version 1 `conflicted` row that no competitor joins is never touched:
+/// the door on, a reorg, a recheck and a tip leave it as it was restored, its
+/// record empty, and it writes back the bytes the base wrote for it (the
+/// version 1 row with the opening byte `02` and four empty fields after the
+/// re-ask).
+#[test]
+fn a_version_1_conflicted_row_nothing_joins_never_leaves_and_writes_back_whole() {
+    let (restored, _) = version_1_conflicted();
+    let written = concat!(
+        "02000000000000000000000000000000000000000000000000000000000000000001070200000000",
+        "000000000000000000000000000000000000000000000000000000000801094e6f742d416e2d4964",
+        "000000000000000000",
+    );
+    assert_eq!(hex(&restored.to_compact()), written);
+    let (_, _, gone) = z_and_its_headers();
+    let door = params().with_recheck_conflicted(true);
+    let mut s = restored.clone();
+    for input in [
+        chain_reorg(0),
+        chain_reorg(9),
+        Input::Evidence(Evidence::Recheck),
+        Input::Evidence(Evidence::Chain(tip(11, 11))),
+    ] {
+        assert_eq!(s.step(&door, &gone, input), Ok(()));
+    }
+    assert_eq!(s, restored);
+    assert!(s.rivals().is_empty());
+    assert_eq!(hex(&s.to_compact()), written);
+}
+
+fn chain_reorg(height: u32) -> Input {
+    Input::Evidence(Evidence::Chain(reorg(height)))
+}
