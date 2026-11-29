@@ -834,7 +834,8 @@ fn handed_refusals() {
         );
     }
     // The record of competitors and the prior word hold values since #47:
-    // their refusals are `record_refusals`.
+    // their refusals are `tests/compact.rs`'s
+    // `the_record_and_the_prior_word_refusals`.
     // The length's byte is the last: without it the bytes end inside a field.
     refused(
         "no length field",

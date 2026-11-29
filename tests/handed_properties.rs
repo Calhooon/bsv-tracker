@@ -736,22 +736,29 @@ fn onEvidence_word() {
 /// The crate's own statement, not a theorem of the Lean (the converse of
 /// `HandedNamed` the decoder refuses, the plan's K3): along every run, a
 /// state holds a list of instances only beside `handed`, or beside
-/// `conflicted`, which keeps the list for its return. Over the machine
-/// without the recheck.
+/// `conflicted` whose conflict began from `handed` (its prior word, for
+/// #47), which keeps the list for its return; and such a `conflicted` word
+/// holds one. Over the machine without the recheck.
 #[test]
 fn handed_to_only_beside_handed() {
     let kept = Cell::new(0);
     each_state(|e| {
+        let from_handed = matches!(e.after.word(), Word::Conflicted { .. })
+            && e.after.prior() == Some(&Word::Handed);
         if !e.after.handed_to().is_empty() {
             prop_assert!(
-                matches!(e.after.word(), Word::Handed | Word::Conflicted { .. }),
-                "{:?} holds {:?}",
+                matches!(e.after.word(), Word::Handed) || from_handed,
+                "{:?} (prior {:?}) holds {:?}",
                 e.after.word(),
+                e.after.prior(),
                 e.after.handed_to()
             );
-            if matches!(e.after.word(), Word::Conflicted { .. }) {
+            if from_handed {
                 kept.set(kept.get() + 1);
             }
+        }
+        if from_handed {
+            prop_assert!(!e.after.handed_to().is_empty());
         }
         Ok(())
     });

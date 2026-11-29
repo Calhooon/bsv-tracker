@@ -11,14 +11,14 @@
 //! | suspect | `0` or `1` |
 //! | hints | a varint count, then each hint, the newest at the front |
 //! | last hint time | `0`, or `1` and a varint |
-//! | re-ask | `0`, or `1` and a tag byte (`0` reorg, `1` fork, `2` hint, `3` proof failed, `4` recheck, `5` age, `6` spend, `7` reannounce) and its payload |
+//! | re-ask | `0`, or `1` and a tag byte (`0` reorg, `1` fork, `2` hint, `3` proof failed, `4` recheck, `5` age, `6` spend, `7` reannounce, `8` competitor gone and its ids) and its payload |
 //! | instances | a varint count, then each instance (a string) and the time of its hand-over (a varint), in [`State::handed_to`]'s order |
-//! | competitors | a varint count, `0`: the record of a conflict, which this release holds empty |
-//! | prior word | `0`: the word held when a conflict began, which this release holds empty |
+//! | competitors | a varint count, then each competitor of [`State::rivals`], the newest at the front: its txid (an id), its length (`0`, or `1` and a varint), its checked proof (`0`, or `1` and the record as the evidence field writes it) and its mark (`0` standing, `1` gone) |
+//! | prior word | `0`, or `1` and the word held when the conflict began ([`State::prior`]), as the word field writes it |
 //! | tx length | `0`: the host never handed the transaction's bytes. Or `1` and a varint: the transaction's measured length in bytes ([`State::tx_len`]) |
 //!
 //! Version 1 is version 2 without its last four fields, with no word tag `9`
-//! and no re-ask tag `7`. The reader reads both: a version 1 row restores as
+//! and no re-ask tags `7` and `8`. The reader reads both: a version 1 row restores as
 //! the state it restored to before, with no instance, no competitor, no
 //! prior word and no measured length.
 //!
@@ -41,14 +41,27 @@
 //! The decoder accepts only the bytes the encoder writes: a non-canonical
 //! varint, an id written as text that has the raw form, a flag outside its set
 //! or trailing bytes are each refused. So are, as [`CompactError::Malformed`]:
-//! word tag `9` or re-ask tag `7` under version 1 (`word tag`, `re-ask tag`);
-//! a `handed` word with no instance (`handed word with no instance`); an
-//! instance named twice (`instance named twice`); instances beside a word that
-//! holds none, any word but `handed` and `conflicted`
-//! (`instances beside a word that holds none`); a count of competitors that is
-//! not `0` (`competitors`); and a prior word that is not `0` (`prior word`).
+//! word tag `9` or re-ask tag `7` or `8` under version 1 (`word tag`,
+//! `re-ask tag`); a `handed` word with no instance
+//! (`handed word with no instance`); an instance named twice
+//! (`instance named twice`); instances beside a word that holds none, any word
+//! but `handed` and `conflicted` whose prior word is `handed`
+//! (`instances beside a word that holds none`); a prior word that is `mined`
+//! or `conflicted`, which no run writes (`prior word`); a competitor's checked
+//! proof with no length (`competitor's proof with no length`); a length beside
+//! a competitor with no proof (`named competitor with a length`); and a
+//! competitor with no proof marked gone, which has no root to lose
+//! (`named competitor marked gone`). As [`CompactError::Evidence`]: a
+//! competitor that is the tracked transaction, or whose proof is another
+//! transaction's ([`CheckError::TxidMismatch`]); a competitor's length of 64
+//! ([`CheckError::AmbiguousLength`]); and a competitor's record that does not
+//! hold together. The record restores exactly, its competitors not marked
+//! suspect; its stored proofs are read back as records, never checked against
+//! headers.
 //!
 //! [`State::to_compact`]: crate::State::to_compact
+//! [`State::rivals`]: crate::State::rivals
+//! [`State::prior`]: crate::State::prior
 //! [`State::handed_to`]: crate::State::handed_to
 //! [`State::tx_len`]: crate::State::tx_len
 

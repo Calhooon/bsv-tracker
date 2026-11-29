@@ -102,7 +102,10 @@ fn input(h: &mut TestHeaders, subject: &Subject, code: u8, height: u32, n: u64) 
 /// writes: the birth (`Subject`: a txid alone, or bytes of 63, 64, 65 or 191,
 /// born measured or from the txid), the subject's own proofs by either
 /// constructor at a length that agrees or not, and the measure act at random
-/// places (GHSA-jjhc-7hvh-c3hm, BRC-237).
+/// places (GHSA-jjhc-7hvh-c3hm, BRC-237); and, for #47, the door at random
+/// places: the block of the newest standing competitor replaced and the
+/// reorg at its height fed under `Params::recheck_conflicted`, so the record
+/// holds marks and the word returns.
 fn states() -> impl Strategy<Value = (u8, Vec<(u8, u32, u64, u8)>)> {
     (
         any::<u8>(),
@@ -126,6 +129,19 @@ fn build(kind: u8, trace: Vec<(u8, u32, u64, u8)>) -> State {
         if hint % 7 == 1 {
             let _ = subject.measure(&mut s);
         }
+        if hint % 11 == 4 {
+            let newest = s
+                .rivals()
+                .iter()
+                .find(|r| r.standing())
+                .and_then(Competitor::checked)
+                .map(CheckedProof::height);
+            if let Some(at) = newest {
+                h.move_root(at, n);
+                let door = params().with_recheck_conflicted(true);
+                let _ = s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(at))));
+            }
+        }
     }
     s
 }
@@ -135,6 +151,7 @@ fn compact_round_trip_over_256_random_states() {
     let mined = Cell::new(0);
     let (measured_mined, at_64, unmeasured) = (Cell::new(0), Cell::new(0), Cell::new(0));
     let (handed, conflicted_held) = (Cell::new(0), Cell::new(0));
+    let (recorded, marked, returned) = (Cell::new(0), Cell::new(0), Cell::new(0));
     runner()
         .run(&states(), |(kind, trace)| {
             let s = build(kind, trace);
@@ -162,6 +179,18 @@ fn compact_round_trip_over_256_random_states() {
                 _ => {}
             }
             prop_assert_eq!(restored.handed_to(), s.handed_to());
+            // The record of a conflict and the prior word (for #47).
+            if s.rivals().iter().any(|r| r.checked().is_some()) {
+                recorded.set(recorded.get() + 1);
+            }
+            if s.rivals().iter().any(Competitor::gone) {
+                marked.set(marked.get() + 1);
+            }
+            if matches!(s.reask(), Some(Reask::CompetitorGone { .. })) {
+                returned.set(returned.get() + 1);
+            }
+            prop_assert_eq!(restored.rivals(), s.rivals());
+            prop_assert_eq!(restored.prior(), s.prior());
             if let Word::Mined(m) = s.word() {
                 mined.set(mined.get() + 1);
                 // The word and its record come back; the recheck falls due.
@@ -194,6 +223,9 @@ fn compact_round_trip_over_256_random_states() {
         ("unmeasured", unmeasured.get()),
         ("handed", handed.get()),
         ("conflicted keeping its instances", conflicted_held.get()),
+        ("a record with a checked competitor", recorded.get()),
+        ("a competitor marked gone", marked.get()),
+        ("a returned word", returned.get()),
     ] {
         assert!(n > 0, "{what}: none");
     }
@@ -538,4 +570,192 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> usize {
         .windows(needle.len())
         .position(|w| w == needle)
         .unwrap()
+}
+
+/// A conflicted state on X's checked proof (`tx_bytes(2, 191)` at 10), and the
+/// offset of X's entry on the record: its id is the second `00` and X's raw
+/// bytes (the word's list holds the first, its proof and path the others).
+fn with_a_checked_competitor() -> (State, Vec<u8>, usize) {
+    let x = competitor(2, 10, 3);
+    let mut h = TestHeaders::default();
+    h.insert(&x, 10);
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(x.clone())));
+    let bytes = s.to_compact();
+    let mut id = vec![0u8];
+    id.extend((0..32).map(|i| u8::from_str_radix(&x.txid()[2 * i..2 * i + 2], 16).unwrap()));
+    let at: Vec<usize> = (0..bytes.len() - 33)
+        .filter(|&i| bytes[i..i + 33] == id[..])
+        .collect();
+    // The word's list, the record's entry, the record's proof and its
+    // path's leaf.
+    assert_eq!(at.len(), 4);
+    (s, bytes, at[1])
+}
+
+/// A state with a record round-trips: a checked competitor with its length
+/// and its proof, a named one, the marks after a return and the prior word.
+/// A restored record is not marked suspect: it comes back exactly.
+#[test]
+fn a_state_with_a_record_round_trips() {
+    let (s, bytes, at) = with_a_checked_competitor();
+    // The length of 191 (`01 bf 01`), then the checked proof.
+    assert_eq!(&bytes[at + 33..at + 37], &[1, 0xbf, 1, 1]);
+    // The mark, the prior word `unknown` and no measured length.
+    assert_eq!(&bytes[bytes.len() - 4..], &[0, 1, 0, 0]);
+    let restored = State::from_compact(&bytes).unwrap();
+    assert_eq!(restored, s);
+    assert!(!restored.suspect());
+    assert_eq!(restored.rivals()[0].tx_len(), Some(191));
+    assert!(restored.rivals()[0].checked().is_some());
+
+    // After a return: the mark, the re-ask, a named competitor beside.
+    let x = competitor(2, 10, 3);
+    let mut h = TestHeaders::default();
+    h.insert(&x, 10);
+    let door = params().with_recheck_conflicted(true);
+    let mut r = State::new(hash(1));
+    step(&mut r, &h, Input::Host(HostAction::Build));
+    r.step(
+        &door,
+        &h,
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+            competitors: vec![hash(5)],
+        })),
+    )
+    .unwrap();
+    r.step(&door, &h, Input::Evidence(Evidence::Competitor(x)))
+        .unwrap();
+    assert_eq!(r.prior(), Some(&Word::Built));
+    let named = State::from_compact(&r.to_compact()).unwrap();
+    assert_eq!(named, r);
+    // Only the named competitor stands, so the word never returns; a
+    // version 2 row keeps that across the bytes.
+    h.move_root(10, 300);
+    r.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(10))))
+        .unwrap();
+    assert_eq!(
+        r.word(),
+        &Word::Conflicted {
+            competitors: vec![hash(5)]
+        }
+    );
+    let marks: Vec<bool> = r.rivals().iter().map(Competitor::gone).collect();
+    assert_eq!(marks, [true, false]);
+    assert_eq!(State::from_compact(&r.to_compact()).unwrap(), r);
+
+    let mut gone = State::new(hash(1));
+    let x = competitor(2, 10, 3);
+    let mut hx = TestHeaders::default();
+    hx.insert(&x, 10);
+    gone.step(&door, &hx, Input::Evidence(Evidence::Competitor(x)))
+        .unwrap();
+    hx.move_root(10, 300);
+    gone.step(&door, &hx, Input::Evidence(Evidence::Chain(reorg(10))))
+        .unwrap();
+    assert!(matches!(gone.reask(), Some(Reask::CompetitorGone { .. })));
+    let bytes = gone.to_compact();
+    assert_eq!(State::from_compact(&bytes).unwrap(), gone);
+    assert_eq!(State::from_compact(&bytes).unwrap().to_compact(), bytes);
+}
+
+/// The record's and the prior word's refusals (for #47): each byte string
+/// the encoder never writes.
+#[test]
+fn the_record_and_the_prior_word_refusals() {
+    let refused = |b: &[u8], why: CompactError, what: &str| {
+        assert_eq!(State::from_compact(b), Err(why), "{what}");
+    };
+    let malformed = CompactError::Malformed;
+    let (s, bytes, at) = with_a_checked_competitor();
+
+    // A competitor that is the tracked transaction.
+    let mut own = bytes.clone();
+    own[at + 1..at + 33].copy_from_slice(&bytes[2..34]);
+    refused(
+        &own,
+        CompactError::Evidence(CheckError::TxidMismatch),
+        "the tracked txid as a competitor",
+    );
+    // A competitor's proof that is another transaction's.
+    let mut other = bytes.clone();
+    other[at + 32] ^= 1;
+    refused(
+        &other,
+        CompactError::Evidence(CheckError::TxidMismatch),
+        "a proof of another txid",
+    );
+    // A checked proof with no length.
+    let mut no_len = bytes.clone();
+    no_len.splice(at + 33..at + 36, [0]);
+    refused(
+        &no_len,
+        malformed("competitor's proof with no length"),
+        "no length",
+    );
+    // A length of 64.
+    let mut at_64 = bytes.clone();
+    at_64.splice(at + 33..at + 36, [1, 64]);
+    refused(
+        &at_64,
+        CompactError::Evidence(CheckError::AmbiguousLength),
+        "a length of 64",
+    );
+    // A record that does not hold together: its root changed.
+    let gone_at = bytes.len() - 4;
+    let mut root = bytes.clone();
+    root[gone_at - 2] ^= 1;
+    assert!(
+        matches!(State::from_compact(&root), Err(CompactError::Evidence(_))),
+        "a root that does not hold"
+    );
+    // A competitor marked gone keeps its mark: a checked one restores.
+    let mut marked = bytes.clone();
+    marked[gone_at] = 1;
+    let restored = State::from_compact(&marked).unwrap();
+    assert!(restored.rivals()[0].gone());
+    assert_eq!(restored.word(), s.word());
+
+    // A named competitor (a node's verdict): `id 00 00 00`.
+    let mut v = State::new(hash(1));
+    step(
+        &mut v,
+        &TestHeaders::default(),
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+            competitors: vec![hash(9)],
+        })),
+    );
+    let named = v.to_compact();
+    let tail = named.len() - 6;
+    assert_eq!(&named[tail..], &[0, 0, 0, 1, 0, 0]);
+    let mut with_len = named.clone();
+    with_len.splice(tail..tail + 1, [1, 5]);
+    refused(
+        &with_len,
+        malformed("named competitor with a length"),
+        "a named competitor with a length",
+    );
+    let mut gone = named.clone();
+    gone[tail + 2] = 1;
+    refused(
+        &gone,
+        malformed("named competitor marked gone"),
+        "a named competitor marked gone",
+    );
+
+    // The prior word: never `mined` (tag 4) and never `conflicted` (tag 7).
+    let prior = named.len() - 3;
+    for word in [vec![4u8], vec![7, 0]] {
+        let mut b = named.clone();
+        b.splice(prior..prior + 2, [1].into_iter().chain(word));
+        refused(&b, malformed("prior word"), "a prior word");
+    }
+    let mut flag = named.clone();
+    flag[prior] = 2;
+    refused(&flag, malformed("flag"), "a prior word's flag");
+
+    // A count of competitors past the bytes left.
+    let mut count = named.clone();
+    count[tail - 34] = 9;
+    refused(&count, CompactError::Truncated, "a count past the bytes");
 }
