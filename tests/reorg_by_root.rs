@@ -281,3 +281,127 @@ fn the_latch_selects_no_conflicted_word_and_moves_none() {
         }
     );
 }
+
+#[test]
+fn the_latch_outputs_are_the_same_with_the_mode_named_off() {
+    assert_eq!(
+        latch_outputs(params().with_recheck_conflicted(false)),
+        latch_outputs(params())
+    );
+}
+
+/// The same registry under the door (`Tracker.conflictReask`): an event names
+/// the conflicted word whose standing competitor's proof is at or above its
+/// height, or was checked against its block, after the mined word; a
+/// conflicted word a node named is never selected; the reorg that removes the
+/// competitor's block returns the word.
+#[test]
+fn the_door_selects_the_conflicted_words_its_competitors_name() {
+    let (updates, states) = latch_outputs(params().with_recheck_conflicted(true));
+    let named: Vec<Vec<&str>> = updates
+        .iter()
+        .map(|u| u.iter().map(|c| c.txid.as_str()).collect())
+        .collect();
+    let (mined_word, rival_word) = (hash(100), hash(1));
+    let (m, r) = (mined_word.as_str(), rival_word.as_str());
+    assert_eq!(
+        named,
+        [
+            vec![m, r],
+            vec![m, r],
+            vec![m, r],
+            vec![],
+            vec![r],
+            vec![m, r],
+            vec![]
+        ]
+    );
+    assert!(updates.iter().flatten().all(|u| u.result.is_ok()));
+    assert_eq!(states[0].word(), &Word::Stale);
+    assert_eq!(states[1].word(), &Word::Announced);
+    assert_eq!(
+        states[1].reask(),
+        Some(&Reask::CompetitorGone {
+            competitors: vec![competitor(2, 104, 7).txid().to_owned()]
+        })
+    );
+    assert_eq!(
+        updates[5][1].reask,
+        states[1].reask().cloned(),
+        "the update carries the re-ask"
+    );
+    assert_eq!(
+        states[2].word(),
+        &Word::Conflicted {
+            competitors: vec![hash(4)]
+        }
+    );
+}
+
+/// Headers that count their reads.
+struct Counted<'a> {
+    inner: &'a TestHeaders,
+    reads: std::cell::Cell<usize>,
+}
+impl Headers for Counted<'_> {
+    fn header_at(&self, height: u32) -> Result<Option<Header>, HeaderError> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.header_at(height)
+    }
+    fn tip_height(&self) -> Result<u32, HeaderError> {
+        self.inner.tip_height()
+    }
+}
+
+/// `Tracker.conflictReads`: a reorg reads one header per standing competitor
+/// that carries a proof on each selected word, none for a word the selection
+/// does not name, and none for a competitor a node named.
+#[test]
+fn the_door_reads_one_header_per_standing_competitor_with_a_proof() {
+    let mut h = TestHeaders::default();
+    let (x, z, low) = (
+        competitor(2, 104, 7),
+        competitor(3, 105, 7),
+        competitor(5, 90, 7),
+    );
+    for p in [&x, &z, &low] {
+        h.insert(p, u64::from(p.height()));
+    }
+    let mut tracker = Tracker::new(params().with_recheck_conflicted(true));
+    for p in [&x, &z] {
+        tracker
+            .apply(
+                &hash(1),
+                &h,
+                Input::Evidence(Evidence::Competitor(p.clone())),
+            )
+            .unwrap();
+    }
+    tracker
+        .apply(
+            &hash(1),
+            &h,
+            Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+                competitors: vec![hash(4)],
+            })),
+        )
+        .unwrap();
+    // A conflicted word whose one competitor is below the fork height.
+    tracker
+        .apply(&hash(6), &h, Input::Evidence(Evidence::Competitor(low)))
+        .unwrap();
+    let counted = Counted {
+        inner: &h,
+        reads: std::cell::Cell::new(0),
+    };
+    let updates = tracker.on_chain(&counted, reorg(100));
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].txid, hash(1));
+    assert_eq!(counted.reads.get(), 2);
+    assert_eq!(
+        tracker.get(&hash(1)).unwrap().word(),
+        &Word::Conflicted {
+            competitors: vec![hash(4), z.txid().to_owned(), x.txid().to_owned()]
+        }
+    );
+}

@@ -974,3 +974,352 @@ fn a_competitors_length_and_the_tracked_measure_are_kept_apart() {
     assert_eq!(m.rivals()[0].tx_len(), Some(191));
     assert_eq!(m.tx_len(), Some(64));
 }
+
+// ---------------------------------------------------------------------------
+// The door: the recheck of `conflicted` (for #47), the Lean's `stepRecheck`
+// ---------------------------------------------------------------------------
+
+/// The machine with the door.
+fn door() -> Params {
+    params().with_recheck_conflicted(true)
+}
+
+/// Headers that carry X's root at 10 (`hX`), the same height with another
+/// root (`hY`), and none at all (`h0`); X's proof.
+fn door_headers() -> (TestHeaders, TestHeaders, TestHeaders, Proof) {
+    let x = competitor(2, 10, 3);
+    let mut hx = TestHeaders::default();
+    hx.insert(&x, 10);
+    let mut hy = hx.clone();
+    hy.move_root(10, 300);
+    hy.tip = 11;
+    (hx, hy, TestHeaders::default(), x)
+}
+
+/// `taken`, then X's checked proof: `conflictedT`.
+fn conflicted_t(hx: &TestHeaders, x: &Proof) -> State {
+    let mut s = State::new(hash(1));
+    step(&mut s, hx, Input::Host(HostAction::Build));
+    step(&mut s, hx, hint(HintStatus::Accepted, 2));
+    s.step(
+        &door(),
+        hx,
+        Input::Evidence(Evidence::Competitor(x.clone())),
+    )
+    .unwrap();
+    s
+}
+
+fn chain(e: ChainEvent) -> Input {
+    Input::Evidence(Evidence::Chain(e))
+}
+
+#[test]
+fn the_door_returns_a_conflict_whose_competitor_lost_its_root() {
+    let (hx, hy, _, x) = door_headers();
+    let t = conflicted_t(&hx, &x);
+    assert_eq!(t.prior(), Some(&Word::Announced));
+    // `returned`: the reorg at the competitor's height, the root gone.
+    let mut returned = t.clone();
+    assert_eq!(returned.step(&door(), &hy, chain(reorg(10))), Ok(()));
+    assert_eq!(returned.word(), &Word::Announced);
+    assert_eq!(
+        returned.reask(),
+        Some(&Reask::CompetitorGone {
+            competitors: vec![x.txid().to_owned()]
+        })
+    );
+    assert!(!returned.suspect());
+    let marks: Vec<bool> = returned.rivals().iter().map(Competitor::gone).collect();
+    assert_eq!(marks, [true]);
+    assert_eq!(returned.prior(), Some(&Word::Announced));
+    // The latch leaves the same state as it was on the same row.
+    let mut latched = t.clone();
+    assert_eq!(latched.step(&params(), &hy, chain(reorg(10))), Ok(()));
+    assert_eq!(latched, t);
+    // After the return the transaction's own proof writes `mined`.
+    let own = proof(&hash(1), 11, 3);
+    let mut ht = hy.clone();
+    ht.insert(&own, 11);
+    let mut mined_after = returned.clone();
+    mined_after
+        .step(&door(), &ht, Input::Evidence(Evidence::Proof(own.clone())))
+        .unwrap();
+    mined(&mined_after, 11);
+    // So it does from `conflicted`, with no recheck at all.
+    let mut direct = t.clone();
+    direct
+        .step(&door(), &ht, Input::Evidence(Evidence::Proof(own)))
+        .unwrap();
+    mined(&direct, 11);
+    // A competitor proven again after the return starts a fresh record.
+    let mut again = returned.clone();
+    again
+        .step(
+            &door(),
+            &hx,
+            Input::Evidence(Evidence::Competitor(x.clone())),
+        )
+        .unwrap();
+    assert_eq!(
+        again.word(),
+        &Word::Conflicted {
+            competitors: vec![x.txid().to_owned()]
+        }
+    );
+    assert_eq!(again.prior(), Some(&Word::Announced));
+    let marks: Vec<bool> = again.rivals().iter().map(Competitor::gone).collect();
+    assert_eq!(marks, [false]);
+}
+
+#[test]
+fn the_door_is_bounded_and_keeps_a_root_that_stands() {
+    let (hx, hy, _, x) = door_headers();
+    let t = conflicted_t(&hx, &x);
+    // A reorg above the competitor's height reads nothing.
+    let mut above = t.clone();
+    assert_eq!(above.step(&door(), &hy, chain(reorg(11))), Ok(()));
+    assert_eq!(above, t);
+    // A reorg whose new branch still carries the root: the word stands and
+    // the marks clear.
+    let mut stands = t.clone();
+    assert_eq!(stands.step(&door(), &hx, chain(reorg(10))), Ok(()));
+    assert_eq!(stands.word(), t.word());
+    assert!(!stands.suspect());
+    assert_eq!(stands.reask(), None);
+    // A tip on an unmarked word reads nothing.
+    let mut tipped = t.clone();
+    assert_eq!(tipped.step(&door(), &hy, chain(tip(11, 11))), Ok(()));
+    assert_eq!(tipped, t);
+}
+
+#[test]
+fn the_door_fails_closed_without_a_header() {
+    let (hx, hy, h0, x) = door_headers();
+    let t = conflicted_t(&hx, &x);
+    // `behind`: no header at the competitor's height.
+    let mut behind = t.clone();
+    assert_eq!(
+        behind.step(&door(), &h0, chain(reorg(10))),
+        Err(CheckError::Unavailable(10))
+    );
+    assert_eq!(behind.word(), t.word());
+    assert!(behind.suspect());
+    assert_eq!(behind.reask(), Some(&Reask::Recheck));
+    // The next tip with the header back reads it, and the word leaves.
+    assert_eq!(behind.step(&door(), &hy, chain(tip(11, 11))), Ok(()));
+    assert_eq!(behind.word(), &Word::Announced);
+    // A headers fault is not gone either.
+    let mut fault = hy.clone();
+    fault.fault = true;
+    let mut faulted = t.clone();
+    assert!(matches!(
+        faulted.step(&door(), &fault, Input::Evidence(Evidence::Recheck)),
+        Err(CheckError::Headers(_))
+    ));
+    assert_eq!(faulted.word(), t.word());
+    assert_eq!(faulted.reask(), Some(&Reask::Recheck));
+    // An executed recheck with the root gone returns the word.
+    let mut rechecked = t.clone();
+    assert_eq!(
+        rechecked.step(&door(), &hy, Input::Evidence(Evidence::Recheck)),
+        Ok(())
+    );
+    assert_eq!(rechecked.word(), &Word::Announced);
+}
+
+/// `leaveWord` over the words a conflict began from (ruling 28.8.3 (1b)):
+/// `seen` returns as `announced`; `rejected`, `stale` with its own proof
+/// kept, `abandoned`, `built`, and `handed` with its instances, as they were.
+#[test]
+fn the_door_returns_to_the_word_held_before() {
+    let (hx, hy, _, x) = door_headers();
+    let through = |mut s: State| {
+        s.step(
+            &door(),
+            &hx,
+            Input::Evidence(Evidence::Competitor(x.clone())),
+        )
+        .unwrap();
+        s.step(&door(), &hy, chain(reorg(10))).unwrap();
+        s
+    };
+    let mut seen = State::new(hash(1));
+    step(&mut seen, &hx, Input::Host(HostAction::Build));
+    step(&mut seen, &hx, hint(HintStatus::Seen, 2));
+    assert_eq!(through(seen).word(), &Word::Announced);
+
+    let mut rejected = State::new(hash(1));
+    step(
+        &mut rejected,
+        &hx,
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Rejected {
+            reason: "bad".into(),
+        })),
+    );
+    assert_eq!(
+        through(rejected).word(),
+        &Word::Rejected {
+            reason: "bad".into()
+        }
+    );
+
+    let mut handed = State::new(hash(1));
+    step(
+        &mut handed,
+        &hx,
+        Input::Host(HostAction::HandOver {
+            instance: "arc".into(),
+            at: 1,
+        }),
+    );
+    let back = through(handed);
+    assert_eq!(back.word(), &Word::Handed);
+    assert_eq!(back.handed_to(), &[HandedTo::new("arc", 1)]);
+
+    let mut built = State::new(hash(1));
+    step(&mut built, &hx, Input::Host(HostAction::Build));
+    assert_eq!(through(built.clone()).word(), &Word::Built);
+    step(&mut built, &hx, Input::Host(HostAction::Abandon));
+    assert_eq!(through(built).word(), &Word::Abandoned);
+
+    // `stale`: our own old proof at 8, its root moved; the record kept.
+    let own = proof(&hash(1), 8, 3);
+    let mut ha = TestHeaders::default();
+    ha.insert(&own, 8);
+    let mut stale = State::new(hash(1));
+    step(&mut stale, &ha, Input::Evidence(Evidence::Proof(own)));
+    ha.move_root(8, 400);
+    step(&mut stale, &ha, chain(reorg(8)));
+    assert_eq!(stale.word(), &Word::Stale);
+    let evidence = stale.evidence().cloned();
+    let back = through(stale);
+    assert_eq!(back.word(), &Word::Stale);
+    assert_eq!(back.evidence(), evidence.as_ref());
+}
+
+#[test]
+fn the_door_keeps_a_standing_competitor_and_never_returns_a_named_one() {
+    let (hx, _, _, x) = door_headers();
+    // Two competitors, X at 10 and Z at 9; the block at 10 alone removed.
+    let z = competitor(3, 9, 3);
+    let mut hxz = hx.clone();
+    hxz.insert(&z, 9);
+    let mut hyz = hxz.clone();
+    hyz.move_root(10, 300);
+    let mut s = conflicted_t(&hxz, &x);
+    s.step(
+        &door(),
+        &hxz,
+        Input::Evidence(Evidence::Competitor(z.clone())),
+    )
+    .unwrap();
+    assert_eq!(s.step(&door(), &hyz, chain(reorg(9))), Ok(()));
+    assert_eq!(
+        s.word(),
+        &Word::Conflicted {
+            competitors: vec![z.txid().to_owned()]
+        }
+    );
+    let marks: Vec<bool> = s.rivals().iter().map(Competitor::gone).collect();
+    assert_eq!(marks, [false, true]);
+
+    // A competitor a node named never leaves by the recheck.
+    let mut named = State::new(hash(1));
+    step(&mut named, &hx, Input::Host(HostAction::Build));
+    step(
+        &mut named,
+        &hx,
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+            competitors: vec![hash(5)],
+        })),
+    );
+    let mut hy = hx.clone();
+    hy.move_root(10, 300);
+    for input in [
+        chain(reorg(0)),
+        Input::Evidence(Evidence::Recheck),
+        chain(tip(11, 11)),
+    ] {
+        named.step(&door(), &hy, input).unwrap();
+    }
+    assert_eq!(
+        named.word(),
+        &Word::Conflicted {
+            competitors: vec![hash(5)]
+        }
+    );
+    // An empty record (a version 1 row) never leaves either.
+    let v1 = {
+        // The conflicted word of X with no record: the version, the txid
+        // (34 bytes), word tag 7 and its one id (34 bytes), then version 1's
+        // five empty fields.
+        let mut c = State::new(hash(1));
+        c.step(
+            &door(),
+            &hx,
+            Input::Evidence(Evidence::Competitor(x.clone())),
+        )
+        .unwrap();
+        let mut b = c.to_compact();
+        assert_eq!((b[34], b[35]), (7, 1));
+        b.truncate(34 + 2 + 33 + 5);
+        b[0] = 1;
+        State::from_compact(&b).unwrap()
+    };
+    assert!(v1.rivals().is_empty());
+    let mut empty = v1.clone();
+    empty
+        .step(&door(), &hy, Input::Evidence(Evidence::Recheck))
+        .unwrap();
+    assert_eq!(empty, v1);
+}
+
+#[test]
+fn the_door_reads_a_fork_then_a_tip_an_invalidation_and_splits() {
+    let (hx, hy, _, x) = door_headers();
+    let t = conflicted_t(&hx, &x);
+    // `forkThenTip`: a fork at or below the competitor marks; the next tip
+    // reads the header, and here the word leaves.
+    let mut forked = t.clone();
+    forked.step(&door(), &hx, chain(fork(10))).unwrap();
+    assert!(forked.suspect());
+    assert_eq!(forked.reask(), Some(&Reask::Fork { height: 10 }));
+    forked.step(&door(), &hy, chain(tip(11, 11))).unwrap();
+    assert_eq!(forked.word(), &Word::Announced);
+    // An invalidation of the competitor's header reads too.
+    let block = hx.headers[&10].hash.clone();
+    let mut invalidated = t.clone();
+    invalidated
+        .step(
+            &door(),
+            &hy,
+            chain(ChainEvent::Invalidated { block_hash: block }),
+        )
+        .unwrap();
+    assert_eq!(invalidated.word(), &Word::Announced);
+    // The crate's split is a fork, its resolution a tip of a marked word.
+    let mut split_word = t.clone();
+    split_word.step(&door(), &hx, chain(split(10))).unwrap();
+    assert!(split_word.suspect());
+    assert_eq!(split_word.reask(), Some(&Reask::Fork { height: 10 }));
+    split_word
+        .step(&door(), &hy, chain(split_resolved(10)))
+        .unwrap();
+    assert_eq!(split_word.word(), &Word::Announced);
+    // No word on a broadcaster's word, and the host acts of `handed` move
+    // no conflicted word.
+    let mut hinted = t.clone();
+    for input in [
+        hint(HintStatus::Mined { height: 11 }, 9),
+        hint(HintStatus::Accepted, 9),
+        hint(HintStatus::Seen, 9),
+        Input::Host(HostAction::EndHold),
+        Input::Host(HostAction::Discharge {
+            instance: "arc".into(),
+        }),
+    ] {
+        hinted.step(&door(), &hy, input).unwrap();
+        assert_eq!(hinted.word(), t.word());
+    }
+}

@@ -923,12 +923,52 @@ impl State {
     /// state's measure, and [`CheckError::Unmeasured`] for a proof with no
     /// length an unmeasured state can read or a competitor's proof not built
     /// from its bytes: the word and the record kept, the re-ask recorded.
+    ///
+    /// # The two machines
+    ///
+    /// [`Params::recheck_conflicted`] names the machine. Off, the default, it
+    /// is the latch (`Tracker.step`): a `Conflicted` word stays as it is under
+    /// every chain event and recheck. On, it is the machine with the door
+    /// (`Tracker.stepRecheck`): a `Conflicted` word meeting an
+    /// [`Evidence::Chain`] or an [`Evidence::Recheck`] goes through the
+    /// recheck of the conflict, and every other input is the latch's step.
+    /// The recheck reads the host's header at the height of each standing
+    /// competitor that carries a proof, one read each, and nothing more: a
+    /// header there with another root than the competitor's marks it gone,
+    /// and no header (or a headers fault) is not gone (fail closed). Every
+    /// competitor gone: the word returns to the word held before the
+    /// conflict ([`State::prior`]), a `Seen` as `Announced`, with
+    /// [`Reask::CompetitorGone`] naming the word's competitors, the record
+    /// kept with its marks, the suspect mark cleared, and the instances kept
+    /// only when the word returned to is `Handed`. A standing competitor
+    /// unanswered: `Conflicted` on the standing ones with [`Reask::Recheck`],
+    /// the suspect mark as it was, and the fault of the unanswered competitor
+    /// nearest the front ([`CheckError::Unavailable`] or
+    /// [`CheckError::Headers`]). Else `Conflicted` on the standing ones, the
+    /// marks cleared. An empty record (a `Conflicted` row restored from
+    /// version 1 bytes) is never read and never leaves this way, nor does a
+    /// competitor a node's verdict named, which has no root to lose.
+    ///
+    /// What starts the recheck is a row of the feed, never a timer: a reorg
+    /// at or below a standing competitor's height, an invalidation of the
+    /// header a competitor was checked against, and a tip on a word a fork
+    /// (or a split) at or below one marked suspect; a resolved split at or
+    /// below one rechecks a marked word, as it does a `Mined` one.
     pub fn step<H: Headers + ?Sized>(
         &mut self,
         params: &Params,
         headers: &H,
         input: Input,
     ) -> Result<(), CheckError> {
+        if params.recheck_conflicted && matches!(self.word, Word::Conflicted { .. }) {
+            match &input {
+                Input::Evidence(Evidence::Chain(event)) => {
+                    return self.on_chain_conflict(headers, event);
+                }
+                Input::Evidence(Evidence::Recheck) => return self.recheck_conflict(headers),
+                _ => {}
+            }
+        }
         match input {
             Input::Hint(hint) => self.on_hint(hint),
             Input::Host(action) => self.on_host(params, &action),
@@ -1252,6 +1292,139 @@ impl State {
         Ok(())
     }
 
+    /// A chain event, through the machine `params` names: the door for a
+    /// `Conflicted` word under [`Params::recheck_conflicted`], else the
+    /// latch's [`State::on_chain`]. What [`Tracker::on_chain`](crate::Tracker::on_chain)
+    /// runs on each word it selects.
+    pub(crate) fn chain_step<H: Headers + ?Sized>(
+        &mut self,
+        params: &Params,
+        headers: &H,
+        event: &ChainEvent,
+    ) -> Result<(), CheckError> {
+        if params.recheck_conflicted && matches!(self.word, Word::Conflicted { .. }) {
+            self.on_chain_conflict(headers, event)
+        } else {
+            self.on_chain(headers, event)
+        }
+    }
+
+    /// `Tracker.onChainConflict`: the feed on a `Conflicted` word, as it is
+    /// on a `Mined` one. A reorg at or below a standing competitor's height
+    /// marks the word and rechecks it; an invalidation of a standing
+    /// competitor's checked header marks and rechecks; a fork at or below
+    /// one marks it with [`Reask::Fork`] and waits; a tip rechecks a marked
+    /// word and reads nothing for an unmarked one. The crate's split is a
+    /// fork, and its resolved split a tip of a marked word at or below a
+    /// standing competitor, as for `Mined` (the stack's `ChainEvent` has no
+    /// split).
+    fn on_chain_conflict<H: Headers + ?Sized>(
+        &mut self,
+        headers: &H,
+        event: &ChainEvent,
+    ) -> Result<(), CheckError> {
+        match event {
+            ChainEvent::Tip { .. } if self.suspect => self.recheck_conflict(headers),
+            ChainEvent::Fork { height, .. }
+            | ChainEvent::Split {
+                fork_height: height,
+                ..
+            } if self.rival_at_or_above(*height) => {
+                self.suspect = true;
+                self.reask = Some(Reask::Fork { height: *height });
+                Ok(())
+            }
+            ChainEvent::Reorg { fork_height, .. } if self.rival_at_or_above(*fork_height) => {
+                self.suspect = true;
+                self.recheck_conflict(headers)
+            }
+            ChainEvent::SplitResolved { fork_height, .. }
+                if self.suspect && self.rival_at_or_above(*fork_height) =>
+            {
+                self.recheck_conflict(headers)
+            }
+            ChainEvent::Invalidated { block_hash } if self.rival_checked_against(block_hash) => {
+                self.suspect = true;
+                self.recheck_conflict(headers)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `Tracker.recheckConflict`: see [`State::step`], "The two machines".
+    /// `Tracker.rootGone` is the header read here: a header at the
+    /// competitor's height whose root is not the competitor's stored root.
+    fn recheck_conflict<H: Headers + ?Sized>(&mut self, headers: &H) -> Result<(), CheckError> {
+        let Word::Conflicted { competitors } = &self.word else {
+            return Ok(());
+        };
+        if self.rivals.is_empty() {
+            return Ok(());
+        }
+        let competitors = competitors.clone();
+        let mut fault = None;
+        for rival in self.rivals.iter_mut().filter(|r| r.standing()) {
+            let Some(checked) = &rival.checked else {
+                continue;
+            };
+            let height = checked.height();
+            match headers.header_at(height) {
+                Ok(Some(header)) => {
+                    if header.merkle_root != checked.root() {
+                        rival.gone = true;
+                    }
+                }
+                Ok(None) => {
+                    fault.get_or_insert(CheckError::Unavailable(height));
+                }
+                Err(error) => {
+                    fault.get_or_insert(CheckError::Headers(error));
+                }
+            }
+        }
+        let standing: Vec<TxId> = self
+            .rivals
+            .iter()
+            .filter(|r| r.standing())
+            .map(|r| r.txid.clone())
+            .collect();
+        if standing.is_empty() {
+            self.word = leave_word(self.prior.as_ref());
+            if self.word != Word::Handed {
+                self.handed_to.clear();
+            }
+            self.reask = Some(Reask::CompetitorGone { competitors });
+            self.suspect = false;
+            return Ok(());
+        }
+        self.word = Word::Conflicted {
+            competitors: standing,
+        };
+        if let Some(fault) = fault {
+            self.reask = Some(Reask::Recheck);
+            return Err(fault);
+        }
+        self.suspect = false;
+        self.reask = None;
+        Ok(())
+    }
+
+    /// `Tracker.rivalAtOrAbove`: a standing competitor with a proof at or
+    /// above `height`.
+    fn rival_at_or_above(&self, height: Height) -> bool {
+        self.rivals
+            .iter()
+            .any(|r| r.standing() && r.checked().is_some_and(|c| height <= c.height()))
+    }
+
+    /// `Tracker.rivalCheckedAgainst`: a standing competitor whose proof was
+    /// checked against the header `block_hash`.
+    fn rival_checked_against(&self, block_hash: &str) -> bool {
+        self.rivals
+            .iter()
+            .any(|r| r.standing() && r.checked().is_some_and(|c| c.header().hash == block_hash))
+    }
+
     fn checked_against(&self, block_hash: &str) -> bool {
         matches!(&self.word, Word::Mined(m) if m.checked().header().hash == block_hash)
     }
@@ -1297,8 +1470,6 @@ impl State {
 /// it with the hint tier no higher than `Announced` (a `Seen` held before
 /// returns as `Announced`). Never `Mined` and never `Conflicted`: a prior
 /// word that names one, or none, reads `Unknown`.
-// Read by the door, which the next change brings.
-#[allow(dead_code)]
 pub(crate) fn leave_word(prior: Option<&Word>) -> Word {
     match prior {
         Some(Word::Seen) => Word::Announced,

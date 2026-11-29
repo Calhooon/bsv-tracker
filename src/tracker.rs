@@ -1,5 +1,6 @@
 use crate::{
-    ChainEvent, CheckError, Hash, Headers, Height, Input, Params, Reask, State, TxId, Word,
+    ChainEvent, CheckError, CheckedProof, Hash, Headers, Height, Input, Params, Reask, State, TxId,
+    Word,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +18,8 @@ pub struct ChainUpdate {
 /// A host's tracked transactions, with indexes for targeted chain events.
 /// Hints, ages and spend attempts name one transaction. A tip uses only the
 /// suspect set; reorgs, forks and splits use only the relevant mined height
-/// range.
+/// range, and under [`Params::recheck_conflicted`] the range of the
+/// `conflicted` words' standing competitors too.
 #[derive(Clone, Debug)]
 pub struct Tracker {
     params: Params,
@@ -25,6 +27,12 @@ pub struct Tracker {
     mined: BTreeMap<Height, BTreeSet<TxId>>,
     headers: BTreeMap<Hash, BTreeSet<TxId>>,
     suspect: BTreeSet<TxId>,
+    /// The `conflicted` words by the heights of their standing competitors
+    /// that carry a proof.
+    rival_heights: BTreeMap<Height, BTreeSet<TxId>>,
+    /// The `conflicted` words by the headers their standing competitors'
+    /// proofs were checked against.
+    rival_headers: BTreeMap<Hash, BTreeSet<TxId>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,9 +40,18 @@ struct Index {
     height: Option<Height>,
     header: Option<Hash>,
     suspect: bool,
+    rival_heights: BTreeSet<Height>,
+    rival_headers: BTreeSet<Hash>,
 }
 impl Index {
     fn of(state: &State) -> Self {
+        let standing = || {
+            state
+                .rivals()
+                .iter()
+                .filter(|r| matches!(state.word(), Word::Conflicted { .. }) && r.standing())
+                .filter_map(|r| r.checked())
+        };
         Self {
             height: state.word().height(),
             header: match state.word() {
@@ -42,6 +59,8 @@ impl Index {
                 _ => None,
             },
             suspect: state.suspect(),
+            rival_heights: standing().map(CheckedProof::height).collect(),
+            rival_headers: standing().map(|c| c.header().hash.clone()).collect(),
         }
     }
 }
@@ -56,6 +75,8 @@ impl Tracker {
             mined: BTreeMap::new(),
             headers: BTreeMap::new(),
             suspect: BTreeSet::new(),
+            rival_heights: BTreeMap::new(),
+            rival_headers: BTreeMap::new(),
         }
     }
     /// Begin tracking one transaction; repeating this does not erase its state.
@@ -212,6 +233,24 @@ impl Tracker {
                 remove_index(&mut self.headers, &hash, &txid);
             }
             self.suspect.remove(&txid);
+            for h in &old.rival_heights {
+                remove_index(&mut self.rival_heights, h, &txid);
+            }
+            for hash in &old.rival_headers {
+                remove_index(&mut self.rival_headers, hash, &txid);
+            }
+            for &h in &new.rival_heights {
+                self.rival_heights
+                    .entry(h)
+                    .or_default()
+                    .insert(txid.clone());
+            }
+            for hash in new.rival_headers {
+                self.rival_headers
+                    .entry(hash)
+                    .or_default()
+                    .insert(txid.clone());
+            }
             if let Some(h) = new.height {
                 self.mined.entry(h).or_default().insert(txid.clone());
             }
@@ -233,6 +272,15 @@ impl Tracker {
     /// against `headers` by its stored root. Only a word whose root moved
     /// comes back with [`Reask::Reorg`]; a host fetches proofs for those
     /// alone, a few a pass, the pacing being the host's.
+    ///
+    /// Under [`Params::recheck_conflicted`] the selection also names, after
+    /// the `mined` words and with no txid twice, the `conflicted` words with
+    /// a standing competitor at or above a reorg's, a fork's or a split's
+    /// height, and those whose standing competitor was checked against an
+    /// invalidated block (`Tracker.conflictReask`): the recheck is bounded by
+    /// those words, never by the chain. Each runs the door
+    /// ([`State::step`], "The two machines"). With the mode off the selection
+    /// and every output are the latch's.
     // By reference would break the public API; a later minor (bsv-stack-lean #134).
     #[allow(clippy::needless_pass_by_value)]
     pub fn on_chain<H: Headers + ?Sized>(
@@ -240,7 +288,7 @@ impl Tracker {
         headers: &H,
         event: ChainEvent,
     ) -> Vec<ChainUpdate> {
-        let targets: Vec<TxId> = match &event {
+        let mut targets: Vec<TxId> = match &event {
             ChainEvent::Fork { height, .. } => self.at_or_above(*height),
             ChainEvent::Reorg { fork_height, .. }
             | ChainEvent::Split { fork_height, .. }
@@ -253,11 +301,44 @@ impl Tracker {
             ChainEvent::Tip { .. } => self.suspect.iter().cloned().collect(),
             ChainEvent::Frozen { .. } | ChainEvent::TipAge { .. } => vec![],
         };
+        if self.params.recheck_conflicted {
+            let conflicted: BTreeSet<TxId> = match &event {
+                ChainEvent::Fork { height, .. }
+                | ChainEvent::Reorg {
+                    fork_height: height,
+                    ..
+                }
+                | ChainEvent::Split {
+                    fork_height: height,
+                    ..
+                }
+                | ChainEvent::SplitResolved {
+                    fork_height: height,
+                    ..
+                } => self
+                    .rival_heights
+                    .range(*height..)
+                    .flat_map(|(_, ids)| ids.iter().cloned())
+                    .collect(),
+                ChainEvent::Invalidated { block_hash } => self
+                    .rival_headers
+                    .get(block_hash)
+                    .cloned()
+                    .unwrap_or_default(),
+                _ => BTreeSet::new(),
+            };
+            for txid in conflicted {
+                if !targets.contains(&txid) {
+                    targets.push(txid);
+                }
+            }
+        }
         targets
             .into_iter()
             .map(|txid| {
-                let result =
-                    self.apply_transition(&txid, |_, state| state.on_chain(headers, &event));
+                let result = self.apply_transition(&txid, |params, state| {
+                    state.chain_step(params, headers, &event)
+                });
                 let reask = self.states[&txid].reask().cloned();
                 ChainUpdate {
                     txid,
