@@ -1694,3 +1694,16 @@ The four properties of `tests/properties.rs` keep their names and statements ove
 At the opening run the seventh fault was caught by the earlier change's example alone: the trace reached a pending `reannounce` beside another word than `handed` in no case. The draw now ticks at the due time five codes in thirty, and `handOver_clears_reannounce` checks that premise is met; it fails on that fault.
 
 Not mirrored here, each a host's: the wallet's statements over the word (`lean/Wallet/Handed.lean`, `TakenOnlyHanded`), the merge rank of `handed`, the held answer `heldAnswer .handed`, the refusal of the end of a hold for an action of the host's own (the crate cannot see an origin), and the gate vectors' rows that name `handed`. The rows and the statements of the recheck of `conflicted` (`stepRecheck`, `handed_written_cases`, `returnHanded`) are not in this section.
+
+## A restored version 1 `conflicted` row under the door (for #47, 2026-11-28)
+
+[SRC] bsv-stack-lean `lean/Tracker.lean` at `9a727a64` (`9a727a64653b602377b6c3acad543e6997544bfb`): a `State` stored before the record existed reads with `rivals := []` and `prior := none`, and `recheckConflict` leaves a `conflicted` word with no record as it is. `onCompetitor` and `onVerdict` join such a word with `keptRivals`, which keeps the record as it was: the word then lists the stored competitors and the record holds the joined one alone, so the stored ones do not stand once the joined one's root is gone. The crate names them instead, and builds ahead of the Lean there.
+
+[X] `cargo test --locked`, each answer at the pull request's base before the cure and after it:
+
+| test | what is checked | before | after |
+|---|---|---|---|
+| `a_version_1_conflicted_row_keeps_its_competitors_under_the_door` `[AHEAD OF THE LEAN]` | the published `conflicted` row of record (`tests/compact_golden.rs`'s `VERSION_1`), the door on, a checked competitor Z joins, a reorg removes Z's root: the word stays `conflicted` on the row's two competitors, Z marked gone on the record, no `Reask::CompetitorGone`; a later reorg, a recheck and a tip leave it | red: the word read `unknown` with `CompetitorGone` | green |
+| `a_version_1_conflicted_row_is_latched_with_the_door_off` | the same row and join with the door off: the reorg leaves the state whole | green | green |
+| `a_version_1_conflicted_row_nothing_joins_never_leaves_and_writes_back_whole` | the row restored and never joined, the door on, two reorgs, a recheck and a tip: the state as restored, its record empty, and its bytes the version 1 row with the opening byte `02` and four empty fields, spelled as a literal | green | green |
+| `a_conflicted_word_and_its_record_name_the_same_competitors` (`tests/compact.rs`) `[AHEAD OF THE LEAN]` | over the round trip's generator (256 cases), every other case born a restored version 1 row on `hash(9)`, each step under the door or the latch: after every step a `conflicted` word's ids and its record's standing ids are one set unless the record is empty, an empty record stands beside the row's own word alone, and a restored row returns only from a later conflict begun after the subject's own proof ended the row's | red | green: 129 restored rows, 46 joins on a restored row, 1 return of a later conflict |
