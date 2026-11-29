@@ -10,6 +10,16 @@
 //! three of the hand-over (for #56): a hand-over to one of three instances,
 //! a discharge, the end of a hold; the word `handed`'s own statements are
 //! `tests/handed_properties.rs`.
+//!
+//! Three of the four run each trace under both machines (for #47): the latch
+//! (the Lean's `step`) and the machine with the door
+//! (`Params::recheck_conflicted`, the Lean's `stepRecheck`), and a
+//! competitor's proof is one of two competitors' (`tx_bytes(2, 191)` and
+//! `tx_bytes(3, 191)`), built from its bytes. `same_evidence_same_word` runs
+//! over the latch alone: theorem (iv) is a statement of `step`, and over the
+//! door two hosts agree on the word only where they hold the same record of
+//! the conflict (the Lean's `sameViewOtherRecord`); the recheck's own
+//! statements are `tests/recheck_properties.rs`.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(
@@ -23,6 +33,19 @@ use bsv_tracker::*;
 use common::*;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+/// The two machines: the latch, then the machine with the door.
+const MODES: [bool; 2] = [false, true];
+
+/// The tests' parameters under the machine `door` names.
+fn machine(door: bool) -> Params {
+    params().with_recheck_conflicted(door)
+}
+
+/// A hint or a host act, which answers no error, under `p`.
+fn play(s: &mut State, p: &Params, h: &TestHeaders, i: Input) {
+    s.step(p, h, i).unwrap();
+}
 
 fn runner() -> TestRunner {
     TestRunner::new_with_rng(
@@ -87,12 +110,13 @@ fn host(code: u8, observed: u64) -> Input {
 /// of the state and no input (the plan's K12).
 fn act(
     s: &mut State,
+    p: &Params,
     subject: &Subject,
     h: &TestHeaders,
     a: Option<Input>,
 ) -> Result<(), CheckError> {
     match a {
-        Some(i) => s.step(&params(), h, i),
+        Some(i) => s.step(p, h, i),
         None => subject.measure(s),
     }
 }
@@ -112,7 +136,7 @@ fn input(
         return None;
     }
     let own = subject.own(height, sibling, road);
-    let other = competitor(2, height, sibling);
+    let other = competitor(2 + sibling % 2, height, sibling);
     Some(Input::Evidence(match code {
         0 => {
             h.insert(&own, u64::from(height));
@@ -176,26 +200,28 @@ fn mined_implies_checked_proof() {
     runner()
         .run(&trace(), |(kind, trace)| {
             let subject = Subject::of(kind);
-            let mut s = subject.state();
-            let mut h = TestHeaders::default();
-            for (code, height, sibling, noise, time) in trace {
-                let a = input(&mut h, &subject, code, height, sibling, noise);
-                let _ = act(&mut s, &subject, &h, a);
-                step(&mut s, &h, status(noise, height, u64::from(time)));
-                step(&mut s, &h, host(noise, u64::from(time)));
-                if let Word::Mined(mined) = s.word() {
-                    let checked = s.evidence().unwrap();
-                    prop_assert_eq!(mined.height(), checked.proof().height());
-                    prop_assert_eq!(mined.checked(), checked);
-                    prop_assert_eq!(checked.proof().txid(), s.txid());
-                    prop_assert_eq!(
-                        checked.proof().path().compute_root(Some(s.txid())).unwrap(),
-                        checked.header().merkle_root.clone()
-                    );
-                    prop_assert!(checked.depth() >= 1);
-                    prop_assert!(s.tx_len() != Some(AMBIGUOUS_TX_LEN));
-                    // A proof that writes `mined` leaves no instance named.
-                    prop_assert!(s.handed_to().is_empty());
+            for p in MODES.map(machine) {
+                let mut s = subject.state();
+                let mut h = TestHeaders::default();
+                for &(code, height, sibling, noise, time) in &trace {
+                    let a = input(&mut h, &subject, code, height, sibling, noise);
+                    let _ = act(&mut s, &p, &subject, &h, a);
+                    play(&mut s, &p, &h, status(noise, height, u64::from(time)));
+                    play(&mut s, &p, &h, host(noise, u64::from(time)));
+                    if let Word::Mined(mined) = s.word() {
+                        let checked = s.evidence().unwrap();
+                        prop_assert_eq!(mined.height(), checked.proof().height());
+                        prop_assert_eq!(mined.checked(), checked);
+                        prop_assert_eq!(checked.proof().txid(), s.txid());
+                        prop_assert_eq!(
+                            checked.proof().path().compute_root(Some(s.txid())).unwrap(),
+                            checked.header().merkle_root.clone()
+                        );
+                        prop_assert!(checked.depth() >= 1);
+                        prop_assert!(s.tx_len() != Some(AMBIGUOUS_TX_LEN));
+                        // A proof that writes `mined` leaves no instance named.
+                        prop_assert!(s.handed_to().is_empty());
+                    }
                 }
             }
             Ok(())
@@ -217,93 +243,98 @@ fn stale_iff_header_inactive() {
         .run(
             &(states, 0u32..22, moved),
             |(states, fork_height, moved)| {
-                let mut tracker = Tracker::new(params());
-                let mut h = TestHeaders::default();
-                let mut before = vec![];
-                for (n, (height, kind)) in states.into_iter().enumerate() {
-                    // Kind 0 is mined on a stated length; kind 1 is tracked
-                    // from its bytes and mined by a proof built from them;
-                    // kind 4 is tracked from 64 bytes, which take no proof.
-                    let n = n as u64 + 100;
-                    let bytes = match kind {
-                        1 => Some(tx_bytes(n, 191)),
-                        4 => Some(tx_bytes(n, 64)),
-                        _ => None,
-                    };
-                    let txid = match &bytes {
-                        Some(b) => tracker.track_bytes(b).unwrap().txid().to_owned(),
-                        None => tracker.track(hash(n)).txid().to_owned(),
-                    };
-                    match kind {
-                        0 | 1 => {
-                            let p = match &bytes {
-                                Some(b) => proof_of(b, height, 1_000),
-                                None => proof(&txid, height, 1_000),
-                            };
-                            h.insert(&p, u64::from(height));
-                            tracker
-                                .apply(&txid, &h, Input::Evidence(Evidence::Proof(p)))
-                                .unwrap();
-                        }
-                        2 => {
-                            tracker
-                                .apply(&txid, &h, Input::Host(HostAction::Build))
-                                .unwrap();
-                        }
-                        3 => {
-                            tracker
-                                .apply(
+                for p in MODES.map(machine) {
+                    let mut tracker = Tracker::new(p);
+                    let mut h = TestHeaders::default();
+                    let mut before = vec![];
+                    for (n, &(height, kind)) in states.iter().enumerate() {
+                        // Kind 0 is mined on a stated length; kind 1 is tracked
+                        // from its bytes and mined by a proof built from them;
+                        // kind 4 is tracked from 64 bytes, which take no proof.
+                        let n = n as u64 + 100;
+                        let bytes = match kind {
+                            1 => Some(tx_bytes(n, 191)),
+                            4 => Some(tx_bytes(n, 64)),
+                            _ => None,
+                        };
+                        let txid = match &bytes {
+                            Some(b) => tracker.track_bytes(b).unwrap().txid().to_owned(),
+                            None => tracker.track(hash(n)).txid().to_owned(),
+                        };
+                        match kind {
+                            0 | 1 => {
+                                let p = match &bytes {
+                                    Some(b) => proof_of(b, height, 1_000),
+                                    None => proof(&txid, height, 1_000),
+                                };
+                                h.insert(&p, u64::from(height));
+                                tracker
+                                    .apply(&txid, &h, Input::Evidence(Evidence::Proof(p)))
+                                    .unwrap();
+                            }
+                            2 => {
+                                tracker
+                                    .apply(&txid, &h, Input::Host(HostAction::Build))
+                                    .unwrap();
+                            }
+                            3 => {
+                                tracker
+                                    .apply(
+                                        &txid,
+                                        &h,
+                                        Input::Evidence(Evidence::Verdict(NodeVerdict::Rejected {
+                                            reason: "node".into(),
+                                        })),
+                                    )
+                                    .unwrap();
+                            }
+                            _ => {
+                                let p = Proof::with_stated_len(
                                     &txid,
-                                    &h,
-                                    Input::Evidence(Evidence::Verdict(NodeVerdict::Rejected {
-                                        reason: "node".into(),
-                                    })),
+                                    63,
+                                    path_of(&txid, height, 1_000),
                                 )
                                 .unwrap();
+                                h.insert(&p, u64::from(height));
+                                let refused =
+                                    tracker.apply(&txid, &h, Input::Evidence(Evidence::Proof(p)));
+                                prop_assert_eq!(refused, Err(CheckError::AmbiguousLength));
+                            }
                         }
-                        _ => {
-                            let p =
-                                Proof::with_stated_len(&txid, 63, path_of(&txid, height, 1_000))
-                                    .unwrap();
-                            h.insert(&p, u64::from(height));
-                            let refused =
-                                tracker.apply(&txid, &h, Input::Evidence(Evidence::Proof(p)));
-                            prop_assert_eq!(refused, Err(CheckError::AmbiguousLength));
+                        before.push(tracker.get(&txid).unwrap().clone());
+                    }
+                    // The new branch: some heights at or above the fork carry new roots.
+                    for height in fork_height.max(1)..20 {
+                        if moved[height as usize] {
+                            h.move_root(height, u64::from(height) + 500);
                         }
                     }
-                    before.push(tracker.get(&txid).unwrap().clone());
-                }
-                // The new branch: some heights at or above the fork carry new roots.
-                for height in fork_height.max(1)..20 {
-                    if moved[height as usize] {
-                        h.move_root(height, u64::from(height) + 500);
-                    }
-                }
-                let affected = tracker.on_chain(&h, reorg(fork_height));
-                let expected = before
-                    .iter()
-                    .filter(|s| s.word().height().is_some_and(|h| h >= fork_height))
-                    .count();
-                prop_assert_eq!(affected.len(), expected);
-                prop_assert!(affected.len() <= before.len());
-                for old in before {
-                    let after = tracker.get(old.txid()).unwrap();
-                    let Some(height) = old.word().height().filter(|h| *h >= fork_height) else {
-                        prop_assert_eq!(after, &old);
-                        continue;
-                    };
-                    prop_assert!(affected
+                    let affected = tracker.on_chain(&h, reorg(fork_height));
+                    let expected = before
                         .iter()
-                        .any(|u| u.txid == old.txid() && u.result.is_ok()));
-                    prop_assert_eq!(after.evidence(), old.evidence());
-                    prop_assert!(!after.suspect());
-                    let active = &h.headers[&height].merkle_root;
-                    if active == old.evidence().unwrap().root() {
-                        prop_assert_eq!(after, &old);
-                    } else {
-                        prop_assert_eq!(after.word(), &Word::Stale);
-                        let reorg = Reask::Reorg { fork_height };
-                        prop_assert_eq!(after.reask(), Some(&reorg));
+                        .filter(|s| s.word().height().is_some_and(|h| h >= fork_height))
+                        .count();
+                    prop_assert_eq!(affected.len(), expected);
+                    prop_assert!(affected.len() <= before.len());
+                    for old in before {
+                        let after = tracker.get(old.txid()).unwrap();
+                        let Some(height) = old.word().height().filter(|h| *h >= fork_height) else {
+                            prop_assert_eq!(after, &old);
+                            continue;
+                        };
+                        prop_assert!(affected
+                            .iter()
+                            .any(|u| u.txid == old.txid() && u.result.is_ok()));
+                        prop_assert_eq!(after.evidence(), old.evidence());
+                        prop_assert!(!after.suspect());
+                        let active = &h.headers[&height].merkle_root;
+                        if active == old.evidence().unwrap().root() {
+                            prop_assert_eq!(after, &old);
+                        } else {
+                            prop_assert_eq!(after.word(), &Word::Stale);
+                            let reorg = Reask::Reorg { fork_height };
+                            prop_assert_eq!(after.reask(), Some(&reorg));
+                        }
                     }
                 }
                 Ok(())
@@ -317,28 +348,33 @@ fn hint_changes_no_chain_word() {
     runner()
         .run(&trace(), |(kind, trace)| {
             let subject = Subject::of(kind);
-            let mut s = subject.state();
-            let mut h = TestHeaders::default();
-            for (code, height, sibling, noise, time) in trace {
-                let a = input(&mut h, &subject, code, height, sibling, noise);
-                let _ = act(&mut s, &subject, &h, a);
-                step(&mut s, &h, host(noise, u64::from(time)));
-                let before = s.clone();
-                step(&mut s, &h, status(noise, height, u64::from(time)));
-                prop_assert_eq!(s.word().chain(), before.word().chain());
-                prop_assert_eq!(s.evidence(), before.evidence());
-                prop_assert_eq!(s.suspect(), before.suspect());
-                prop_assert_eq!(s.tx_len(), before.tx_len());
-                if s.word() != before.word() {
-                    prop_assert!(matches!(
-                        (before.word(), s.word()),
-                        (Word::Built | Word::Handed, Word::Announced | Word::Seen)
-                            | (Word::Announced, Word::Seen)
-                    ));
-                    // A hint that moves the word empties the list.
-                    prop_assert!(s.handed_to().is_empty());
-                } else {
-                    prop_assert_eq!(s.handed_to(), before.handed_to());
+            for p in MODES.map(machine) {
+                let mut s = subject.state();
+                let mut h = TestHeaders::default();
+                for &(code, height, sibling, noise, time) in &trace {
+                    let a = input(&mut h, &subject, code, height, sibling, noise);
+                    let _ = act(&mut s, &p, &subject, &h, a);
+                    play(&mut s, &p, &h, host(noise, u64::from(time)));
+                    let before = s.clone();
+                    play(&mut s, &p, &h, status(noise, height, u64::from(time)));
+                    prop_assert_eq!(s.word().chain(), before.word().chain());
+                    prop_assert_eq!(s.evidence(), before.evidence());
+                    prop_assert_eq!(s.suspect(), before.suspect());
+                    prop_assert_eq!(s.tx_len(), before.tx_len());
+                    if s.word() != before.word() {
+                        prop_assert!(matches!(
+                            (before.word(), s.word()),
+                            (Word::Built | Word::Handed, Word::Announced | Word::Seen)
+                                | (Word::Announced, Word::Seen)
+                        ));
+                        // A hint that moves the word empties the list.
+                        prop_assert!(s.handed_to().is_empty());
+                    } else {
+                        prop_assert_eq!(s.handed_to(), before.handed_to());
+                    }
+                    // A hint writes no record of a conflict.
+                    prop_assert_eq!(s.rivals(), before.rivals());
+                    prop_assert_eq!(s.prior(), before.prior());
                 }
             }
             Ok(())
@@ -346,6 +382,10 @@ fn hint_changes_no_chain_word() {
         .unwrap();
 }
 
+/// Theorem (iv), over the latch alone (`State::step` with
+/// `Params::recheck_conflicted` off): the Lean states it of `step`, and over
+/// the door equal views of two states that hold different records of a
+/// conflict give different words (`sameViewOtherRecord`).
 #[test]
 fn same_evidence_same_word() {
     runner()
@@ -361,8 +401,8 @@ fn same_evidence_same_word() {
                 step(&mut b, &h, status(noise_b, height, u64::from(noise_b)));
                 step(&mut a, &h, host(noise_a, u64::from(noise_a)));
                 step(&mut b, &h, host(noise_b, u64::from(noise_b)));
-                let result_a = act(&mut a, &subject, &h, i.clone());
-                let result_b = act(&mut b, &subject, &h, i);
+                let result_a = act(&mut a, &params(), &subject, &h, i.clone());
+                let result_b = act(&mut b, &params(), &subject, &h, i);
                 prop_assert_eq!(result_a, result_b);
                 prop_assert_eq!(a.tx_len(), b.tx_len());
                 prop_assert_eq!(a.word().chain(), b.word().chain());
