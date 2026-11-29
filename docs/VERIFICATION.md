@@ -1786,7 +1786,7 @@ The plan named 22 properties, counting `conflictReask_only` with `conflictReask_
 | `conflicted_with_a_checked_competitor` | built, an acceptance from "arc", X's proof at 10 | `01`, X's id, its length `01 bf01`, its checked proof, `00`; prior `01 02`; the tracked transaction's field `00` |
 | `conflicted_from_handed` | measured at 65 bytes, handed to "arc" at 5, X's proof | the instance `01 03617263 05` kept; X at `01 bf01`; prior `01 09`; the tracked field `01 41` |
 | `conflicted_named_by_a_node` | built, a verdict naming X | X's id, `00 00 00` (no length, no proof, standing); prior `01 01` |
-| `returned_with_the_record_marked` | the first, X's root moved, the reorg at 10 under the door | word `02`; re-ask `01 08 01` and X's id; X at `01 bf01` marked `01`; prior `01 02` |
+| `returned_with_the_record_marked` | `conflicted_with_a_checked_competitor`'s state, X's root moved, the reorg at 10 under the door | word `02`; re-ask `01 08 01` and X's id; X at `01 bf01` marked `01`; prior `01 02` |
 
 `record_refusals`: a checked proof with no length, a competitor's length of 64, a prior word `mined` and one `conflicted`, a length beside no proof, a named competitor marked gone, a competitor that is the tracked transaction, one whose proof is another's, and `conflicted` from `handed` with no instance; and the record with no prior word read back whole. `a_record_with_no_prior_word_is_written_by_a_run_and_restores`: the published version 1 `conflicted` row, a competitor joined, its bytes restored equal.
 
