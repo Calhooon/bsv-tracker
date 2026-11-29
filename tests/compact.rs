@@ -68,7 +68,7 @@ fn status(code: u8, height: u32, n: u64) -> Hint {
 fn input(h: &mut TestHeaders, subject: &Subject, code: u8, height: u32, n: u64) -> Input {
     h.fault = false;
     let own = subject.own(height, n, (n >> 3) as u8);
-    let other = competitor(2, height, n);
+    let other = competitor(2 + n % 2, height, n);
     match code % 17 {
         0 | 1 => {
             h.insert(&own, u64::from(height));
@@ -105,7 +105,9 @@ fn input(h: &mut TestHeaders, subject: &Subject, code: u8, height: u32, n: u64) 
 /// places (GHSA-jjhc-7hvh-c3hm, BRC-237); and, for #47, the door at random
 /// places: the block of the newest standing competitor replaced and the
 /// reorg at its height fed under `Params::recheck_conflicted`, so the record
-/// holds marks and the word returns.
+/// holds marks and the word returns; each step of the trace under the latch
+/// or the door (a bit of the hint byte picks), and a competitor's proof one
+/// of two competitors', built from its bytes.
 fn states() -> impl Strategy<Value = (u8, Vec<(u8, u32, u64, u8)>)> {
     (
         any::<u8>(),
@@ -122,7 +124,8 @@ fn build(kind: u8, trace: Vec<(u8, u32, u64, u8)>) -> State {
     let mut h = TestHeaders::default();
     for (code, height, n, hint) in trace {
         let i = input(&mut h, &subject, code, height, n);
-        let _ = s.step(&params(), &h, i);
+        let machine = params().with_recheck_conflicted(hint & 0x40 != 0);
+        let _ = s.step(&machine, &h, i);
         if hint % 3 == 0 {
             let _ = s.step(&params(), &h, Input::Hint(status(hint, height, n)));
         }
@@ -302,20 +305,29 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
                 let machine = params().with_recheck_conflicted(hint & 0x80 != 0);
                 let empty_before = s.rivals().is_empty() && untouched.is_some();
                 let i = input(&mut h, &subject, code, height, n);
+                // Read before the step, so that a return by this very step
+                // finds the row's conflict still open.
+                let was_left = left;
+                let was_conflicted = matches!(s.word(), Word::Conflicted { .. });
                 let _ = s.step(&machine, &h, i);
                 if empty_before && !s.rivals().is_empty() {
                     joined.set(joined.get() + 1);
+                }
+                // The row's own competitors never leave: a return is of a
+                // later conflict, begun after the row's ended by another door.
+                if from_row
+                    && was_conflicted
+                    && !matches!(s.word(), Word::Conflicted { .. })
+                    && matches!(s.reask(), Some(Reask::CompetitorGone { .. }))
+                {
+                    prop_assert!(was_left);
+                    returned_from_a_row.set(returned_from_a_row.get() + 1);
                 }
                 if !matches!(s.word(), Word::Conflicted { .. }) {
                     left = true;
                 }
                 if !s.rivals().is_empty() || !matches!(s.word(), Word::Conflicted { .. }) {
                     untouched = None;
-                }
-                // The row's own competitors never leave: a return is of a
-                // later conflict, begun after the row's ended by another door.
-                if from_row && matches!(s.reask(), Some(Reask::CompetitorGone { .. })) {
-                    prop_assert!(left);
                 }
                 word_and_record_agree(&s, untouched.as_ref())?;
                 if hint % 11 == 4 {
@@ -328,11 +340,19 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
                     if let Some(at) = newest {
                         h.move_root(at, n);
                         let door = params().with_recheck_conflicted(true);
+                        let was_conflicted = matches!(s.word(), Word::Conflicted { .. });
                         let _ = s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(at))));
-                        if from_row && matches!(s.reask(), Some(Reask::CompetitorGone { .. })) {
+                        if from_row
+                            && was_conflicted
+                            && !matches!(s.word(), Word::Conflicted { .. })
+                        {
                             // The row's own competitors never leave.
                             prop_assert!(left);
                             returned_from_a_row.set(returned_from_a_row.get() + 1);
+                        }
+                        if !matches!(s.word(), Word::Conflicted { .. }) {
+                            left = true;
+                            untouched = None;
                         }
                         word_and_record_agree(&s, untouched.as_ref())?;
                     }
@@ -349,6 +369,10 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
     );
     assert!(restored_rows.get() > 0, "restored rows: none");
     assert!(joined.get() > 0, "joins on a restored row: none");
+    assert!(
+        returned_from_a_row.get() > 0,
+        "returns of a later conflict on a restored row: none"
+    );
 }
 
 #[test]
