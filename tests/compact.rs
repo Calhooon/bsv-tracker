@@ -574,7 +574,7 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> usize {
 
 /// A conflicted state on X's checked proof (`tx_bytes(2, 191)` at 10), and the
 /// offset of X's entry on the record: its id is the second `00` and X's raw
-/// bytes (the word's list holds the first, its proof and path the others).
+/// bytes (the word's list holds one before it, its proof and path two after).
 fn with_a_checked_competitor() -> (State, Vec<u8>, usize) {
     let x = competitor(2, 10, 3);
     let mut h = TestHeaders::default();
