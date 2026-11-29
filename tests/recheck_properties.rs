@@ -914,7 +914,8 @@ fn competitor_is_another() {
         let (t, r) = play(e.after, e.p, &h, Input::Evidence(Evidence::Competitor(own)));
         prop_assert_eq!(r, Err(CheckError::TxidMismatch));
         prop_assert!(same_but_reask(&t, e.after));
-        prop_assert_eq!(t.reask(), Some(&Reask::ProofFailed { height }));
+        let failed = Reask::ProofFailed { height };
+        prop_assert_eq!(t.reask(), Some(&failed));
         Ok(())
     });
     reached("a state", &n);
