@@ -40,7 +40,7 @@ impl Mined {
 /// `Word` is not `#[non_exhaustive]`, on purpose: a word is a decision each
 /// host makes about what it may do, so a new word breaks every exhaustive
 /// match on it outside this crate until the host names it. `Handed`, the
-/// tenth, did so: a match over the nine words of 0.9.0-beta.11 no longer
+/// tenth, did so: a match over the nine words of 0.9.0-beta.10 no longer
 /// compiles.
 ///
 /// ```compile_fail,E0004
