@@ -46,12 +46,14 @@
 //! (`handed word with no instance`); an instance named twice
 //! (`instance named twice`); instances beside a word that holds none, any word
 //! but `handed` and `conflicted` whose prior word is `handed`
-//! (`instances beside a word that holds none`); a prior word that is `mined`
-//! or `conflicted`, which no run writes (`prior word`); a competitor's checked
-//! proof with no length (`competitor's proof with no length`); a length beside
-//! a competitor with no proof (`named competitor with a length`); and a
-//! competitor with no proof marked gone, which has no root to lose
-//! (`named competitor marked gone`). As [`CompactError::Evidence`]: a
+//! (`instances beside a word that holds none`); `conflicted` whose prior
+//! word is `handed` with no instance, whose return would be `handed` with
+//! none (`conflicted from handed with no instance`); a prior word that is
+//! `mined` or `conflicted`, which no run writes (`prior word`); a competitor's
+//! checked proof with no length (`competitor's proof with no length`); a
+//! length beside a competitor with no proof (`named competitor with a
+//! length`); and a competitor with no proof marked gone, which has no root
+//! to lose (`named competitor marked gone`). As [`CompactError::Evidence`]: a
 //! competitor that is the tracked transaction, or whose proof is another
 //! transaction's ([`CheckError::TxidMismatch`]); a competitor's length of 64
 //! ([`CheckError::AmbiguousLength`]); and a competitor's record that does not
@@ -229,10 +231,15 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         return Err(CompactError::Evidence(CheckError::AmbiguousLength));
     }
     // The instances stand beside `handed`, and beside `conflicted` whose
-    // conflict began from `handed` (kept for its return).
+    // conflict began from `handed` (kept for its return), which holds one.
     match (&word, handed_to.is_empty()) {
         (Some(Word::Handed), true) => {
             return Err(CompactError::Malformed("handed word with no instance"));
+        }
+        (Some(Word::Conflicted { .. }), true) if prior == Some(Word::Handed) => {
+            return Err(CompactError::Malformed(
+                "conflicted from handed with no instance",
+            ));
         }
         (Some(Word::Handed), _) | (_, true) => {}
         (Some(Word::Conflicted { .. }), _) if prior == Some(Word::Handed) => {}
