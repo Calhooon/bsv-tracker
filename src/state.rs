@@ -1490,8 +1490,10 @@ impl State {
 /// Ahead of the Lean: `Tracker.onCompetitor` and `Tracker.onVerdict` keep
 /// the record of such a state as it was.
 fn name_the_unrecorded(listed: &[TxId], rivals: &mut Vec<Competitor>) {
+    let mut recorded: std::collections::BTreeSet<TxId> =
+        rivals.iter().map(|r| r.txid.clone()).collect();
     for id in listed {
-        if !rivals.iter().any(|r| &r.txid == id) {
+        if recorded.insert(id.clone()) {
             rivals.push(Competitor::named(id.clone()));
         }
     }

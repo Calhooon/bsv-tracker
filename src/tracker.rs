@@ -327,8 +327,9 @@ impl Tracker {
                     .unwrap_or_default(),
                 _ => BTreeSet::new(),
             };
+            let mut selected: BTreeSet<TxId> = targets.iter().cloned().collect();
             for txid in conflicted {
-                if !targets.contains(&txid) {
+                if selected.insert(txid.clone()) {
                     targets.push(txid);
                 }
             }
