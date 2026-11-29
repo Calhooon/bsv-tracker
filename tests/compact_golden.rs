@@ -494,8 +494,8 @@ fn mined_measured_by_its_proof() {
     assert_eq!(restored.evidence(), s.evidence());
 }
 
-/// The ten states of record with the version 1 bytes each wrote up to
-/// 0.9.0-beta.11, verbatim. They are the reader's record and never move: a
+/// The ten states of record with the version 1 bytes each wrote up to and
+/// including 0.9.0-beta.10, verbatim. They are the reader's record and never move: a
 /// version 1 row a host stored still restores.
 type Record = (&'static str, fn() -> State, &'static str);
 const VERSION_1: [Record; 10] = [

@@ -79,7 +79,7 @@
 
 ### The two machines
 
-The Lean keeps two functions, `step` and `stepRecheck`, equal on every input but a chain event or an executed recheck that finds a `conflicted` word (`stepRecheck_eq_step`, line 2705). The crate is one `State::step` that reads `Params::recheck_conflicted`, so a host chooses once, in the parameters every entry point already carries (`State::step`, `Tracker::apply`, `Tracker::on_chain`).
+The Lean keeps two functions, `step` and `stepRecheck`, equal on every input but a chain event or an executed recheck that finds a `conflicted` word (`stepRecheck_eq_step`, line 2705). The crate is one `State::step` that reads `Params::recheck_conflicted`, so a host chooses once, in its `Params`: `State::step` takes them as its argument, and `Tracker::apply` and `Tracker::on_chain` take none, since the tracker holds the `Params` it was given by `Tracker::new`, which is where a host of the tracker picks the mode.
 
 - **The latch**, the default (`false`, the Lean's `step`). A `conflicted` word stays `conflicted` under every chain event and recheck (`step_conflicted_latched`, line 2671). It leaves only by the transaction's own checked proof, which writes `mined` from any word (`returned_then_mined`), or by a node's `rejected`.
 - **The door** (`true`, the Lean's `stepRecheck`). A `conflicted` word meeting `Evidence::Chain` or `Evidence::Recheck` goes through the recheck of the conflict; every other input is the latch's step. The recheck reads the host's header at each standing competitor's height that carries a proof, one read each, and nothing more: no depth, no doubt and no clock. What starts it is a row of the feed or the host's executed recheck, never a timer.
@@ -106,7 +106,7 @@ Both machines answer the length rule, the refusal of the tracked txid as its own
 
 ## The length of a transaction
 
-A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC-237's condition for an anchor; bsv-rs enforces it in its own verifier, its public advisory GHSA-jjhc-7hvh-c3hm). This crate holds a txid and a path and compares the root with the host's header itself, so no library it pins applies the rule here: the crate is told the transaction's length, measured from its bytes or stated by its host, and every door that takes a proof reads it.
+A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC-237's condition for an anchor; bsv-rs enforces it in its own verifier, its public advisories GHSA-jjhc-7hvh-c3hm and GHSA-3h6g-mj4h-rw57). This crate holds a txid and a path and compares the root with the host's header itself, so no library it pins applies the rule here: the crate is told the transaction's length, measured from its bytes or stated by its host, and every door that takes a proof reads it.
 
 [SRC] The rule's words are bsv-stack-lean's `docs/DECISIONS-2026-10-19.md` 32.13 at `9a727a64653b602377b6c3acad543e6997544bfb`. `lean/Tracker.lean` at that commit holds no length (no `txLen` in any Lean file): every item below but `State::new` is ahead of the Lean, marked `[AHEAD]`. The Lean names in the table are proposals for its mirror, apart from `State.txLen`, whose name is ruled.
 

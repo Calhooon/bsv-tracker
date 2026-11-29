@@ -28,7 +28,7 @@ impl std::error::Error for HeaderError {}
 /// The one length, in bytes, at which a merkle path proves nothing: a
 /// transaction of exactly 64 bytes is never taken as proven by a merkle path
 /// (BRC-237's condition for an anchor; bsv-rs enforces it in its own
-/// verifier, its public advisory GHSA-jjhc-7hvh-c3hm).
+/// verifier, its public advisories GHSA-jjhc-7hvh-c3hm, GHSA-3h6g-mj4h-rw57).
 ///
 /// A host and a test read this constant, never the literal: a state whose
 /// [`State::tx_len`](crate::State::tx_len) is `Some(AMBIGUOUS_TX_LEN)` takes
@@ -146,10 +146,10 @@ pub(crate) enum Len {
 ///
 /// A transaction of exactly 64 bytes is never taken as proven by a merkle
 /// path (BRC-237's condition for an anchor; bsv-rs enforces it in its own
-/// verifier, its public advisory GHSA-jjhc-7hvh-c3hm). The crate holds the
-/// path and the txid, so it is told the length at the constructor: from the
-/// transaction's bytes ([`Proof::new`]), or as the host's word
-/// ([`Proof::with_stated_len`]). Neither yields a proof at
+/// verifier, its public advisories GHSA-jjhc-7hvh-c3hm, GHSA-3h6g-mj4h-rw57).
+/// The crate holds the path and the txid, so it is told the length at the
+/// constructor: from the transaction's bytes ([`Proof::new`]), or as the
+/// host's word ([`Proof::with_stated_len`]). Neither yields a proof at
 /// [`AMBIGUOUS_TX_LEN`].
 ///
 /// Two proofs are equal when their txid, height and path are: the length a
