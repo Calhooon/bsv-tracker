@@ -1,7 +1,7 @@
 # bsv-tracker
 
 **0.9.0-beta.11**, a transaction evidence state machine: a prerelease of the
-`beta` line, on **bsv-rs =0.9.0-beta.10**. The stable line is `main`, whose
+`beta` line, on **bsv-rs =0.9.0-beta.12**. The stable line is `main`, whose
 release 0.8.0 is on bsv-rs 0.8.0. crates.io carries both versions; the
 repository's Releases page has a Release for each tag.
 
@@ -38,7 +38,7 @@ a restored `Word::Mined` comes back suspect with `Reask::Recheck` due, and a
 
 A transaction of exactly 64 bytes is never taken as proven by a merkle path
 (BRC-237's condition for an anchor; bsv-rs enforces it in its own verifier,
-its public advisory GHSA-jjhc-7hvh-c3hm). The crate holds a txid and a path,
+its public advisories GHSA-jjhc-7hvh-c3hm and GHSA-3h6g-mj4h-rw57). The crate holds a txid and a path,
 so the host tells it the length, and these are the host's duties:
 
 - Build a proof from the transaction's serialized bytes, `Proof::new(&raw_tx,
