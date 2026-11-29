@@ -1,5 +1,8 @@
 //! Local tracker projections of the seven corpus witnesses at stack pin f95520f.
 //! Actual wallet calls, caches and feed delivery are integration lane work.
+//! The three scenarios of `lean/Tracker/Scenarios.lean` (the latch, the
+//! production proofs, the reorg nobody hears) run under both machines (for
+//! #47) and give the same states.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(
@@ -12,18 +15,51 @@ mod common;
 use bsv_tracker::*;
 use common::*;
 
-#[test]
-fn mined_orphaned_remined_broadcaster_latch() {
+/// A step of a scenario under the machine `p`, its state kept in the trail.
+fn go(p: &Params, trail: &mut Vec<State>, s: &mut State, h: &TestHeaders, i: Input) {
+    s.step(p, h, i).unwrap();
+    trail.push(s.clone());
+}
+
+/// The scenario under the latch and under the machine with the door
+/// (`Params::recheck_conflicted`, for #47): no step of it meets a
+/// `conflicted` word, so the Lean's `stepRecheck_eq_step` says the two give
+/// the same states, step by step.
+fn both_machines(scenario: fn(&Params, &mut Vec<State>)) {
+    let (mut latch, mut door) = (vec![], vec![]);
+    scenario(&params(), &mut latch);
+    scenario(&params().with_recheck_conflicted(true), &mut door);
+    assert!(!latch.is_empty());
+    assert!(latch
+        .iter()
+        .all(|s| !matches!(s.word(), Word::Conflicted { .. })));
+    assert_eq!(latch, door);
+}
+
+fn mined_orphaned_remined_broadcaster_latch_under(p: &Params, trail: &mut Vec<State>) {
     let txid = hash(1);
     let mut s = State::new(&txid);
     let mut h = TestHeaders::default();
     announce(&mut s, &h);
+    trail.push(s.clone());
     let old = proof(&txid, 100, 2);
     h.insert(&old, 100);
-    step(&mut s, &h, hint(HintStatus::Mined { height: 100 }, 2));
+    go(
+        p,
+        trail,
+        &mut s,
+        &h,
+        hint(HintStatus::Mined { height: 100 }, 2),
+    );
     assert_eq!(s.word(), &Word::Seen);
     assert!(matches!(s.reask(), Some(Reask::Hint(_))));
-    step(&mut s, &h, Input::Evidence(Evidence::Proof(old.clone())));
+    go(
+        p,
+        trail,
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Proof(old.clone())),
+    );
     mined(&s, 100);
     assert_eq!(s.reask(), None);
     step(
@@ -39,52 +75,72 @@ fn mined_orphaned_remined_broadcaster_latch() {
     assert!(s.suspect());
     assert_eq!(s.reask(), Some(&Reask::Fork { height: 100 }));
     h.insert(&proof(&hash(3), 100, 4), 101);
-    step(&mut s, &h, Input::Evidence(Evidence::Chain(reorg(100))));
+    go(
+        p,
+        trail,
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Chain(reorg(100))),
+    );
     assert_eq!(s.word(), &Word::Stale);
     assert!(!s.suspect());
     assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 100 }));
     let retained = s.evidence().cloned();
-    step(&mut s, &h, hint(HintStatus::StaleBlock, 3));
+    go(p, trail, &mut s, &h, hint(HintStatus::StaleBlock, 3));
     assert_eq!(s.word(), &Word::Stale);
     assert_eq!(s.evidence(), retained.as_ref());
-    step(&mut s, &h, hint(HintStatus::Mined { height: 100 }, 4));
+    go(
+        p,
+        trail,
+        &mut s,
+        &h,
+        hint(HintStatus::Mined { height: 100 }, 4),
+    );
     assert_eq!(s.word(), &Word::Stale);
     assert!(matches!(
-        s.step(&params(), &h, Input::Evidence(Evidence::Proof(old))),
+        s.step(p, &h, Input::Evidence(Evidence::Proof(old))),
         Err(CheckError::RootMismatch(100))
     ));
     assert_eq!(s.word(), &Word::Stale);
     assert_eq!(s.reask(), Some(&Reask::ProofFailed { height: 100 }));
-    step(&mut s, &h, hint(HintStatus::Seen, 5));
+    go(p, trail, &mut s, &h, hint(HintStatus::Seen, 5));
     assert_eq!(s.word(), &Word::Stale);
-    step(&mut s, &h, Input::Host(HostAction::Tick(1_000)));
+    go(p, trail, &mut s, &h, Input::Host(HostAction::Tick(1_000)));
     assert_eq!(s.word(), &Word::Stale);
     assert!(matches!(s.reask(), Some(Reask::Hint(_))));
     let new = proof(&txid, 102, 5);
     h.insert(&new, 102);
-    step(&mut s, &h, Input::Evidence(Evidence::Proof(new)));
+    go(p, trail, &mut s, &h, Input::Evidence(Evidence::Proof(new)));
     mined(&s, 102);
     assert_eq!(s.reask(), None);
-    step(&mut s, &h, hint(HintStatus::StaleBlock, 1_001));
+    go(p, trail, &mut s, &h, hint(HintStatus::StaleBlock, 1_001));
     mined(&s, 102);
-    step(&mut s, &h, Input::Host(HostAction::SpendAttempt));
+    go(p, trail, &mut s, &h, Input::Host(HostAction::SpendAttempt));
     mined(&s, 102);
     assert_eq!(s.reask(), Some(&Reask::Spend));
-    step(&mut s, &h, Input::Evidence(Evidence::Recheck));
+    go(p, trail, &mut s, &h, Input::Evidence(Evidence::Recheck));
     mined(&s, 102);
     // The landed Tracker.recheck clears the completed trigger (Lean line 340).
     assert_eq!(s.reask(), None);
 }
 
 #[test]
-fn reorg_announced_nobody_hears_go_server_ts_client_shape() {
+fn mined_orphaned_remined_broadcaster_latch() {
+    both_machines(mined_orphaned_remined_broadcaster_latch_under);
+}
+
+fn reorg_announced_nobody_hears_go_server_ts_client_shape_under(
+    p: &Params,
+    trail: &mut Vec<State>,
+) {
     let txid = hash(1);
     let mut s = State::new(&txid);
     let mut h = TestHeaders::default();
     announce(&mut s, &h);
+    trail.push(s.clone());
     let old = proof(&txid, 100, 2);
     h.insert(&old, 100);
-    step(&mut s, &h, Input::Evidence(Evidence::Proof(old)));
+    go(p, trail, &mut s, &h, Input::Evidence(Evidence::Proof(old)));
     mined(&s, 100);
     h.insert(&proof(&hash(3), 100, 4), 101);
     mined(&s, 100);
@@ -100,50 +156,83 @@ fn reorg_announced_nobody_hears_go_server_ts_client_shape() {
     mined(&s, 100);
     let wire = serde_json::to_vec(&ChainEnvelope::new(reorg(100))).unwrap();
     let event = decode_envelope(&wire).unwrap();
-    step(&mut s, &h, Input::Evidence(Evidence::Chain(event)));
+    go(
+        p,
+        trail,
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Chain(event)),
+    );
     assert_eq!(s.word(), &Word::Stale);
-    step(&mut no_feed, &h, Input::Evidence(Evidence::Recheck));
+    go(
+        p,
+        trail,
+        &mut no_feed,
+        &h,
+        Input::Evidence(Evidence::Recheck),
+    );
     assert_eq!(no_feed.word(), &Word::Stale);
-    step(&mut s, &h, Input::Host(HostAction::Tick(1_000)));
+    go(p, trail, &mut s, &h, Input::Host(HostAction::Tick(1_000)));
     assert_eq!(s.word(), &Word::Stale);
-    step(&mut s, &h, hint(HintStatus::Seen, 1_001));
+    go(p, trail, &mut s, &h, hint(HintStatus::Seen, 1_001));
     assert_eq!(s.word(), &Word::Stale);
-    step(&mut s, &h, Input::Host(HostAction::SpendAttempt));
+    go(p, trail, &mut s, &h, Input::Host(HostAction::SpendAttempt));
     assert_eq!(s.word(), &Word::Stale);
     assert_eq!(s.reask(), Some(&Reask::Spend));
-    step(&mut s, &h, Input::Evidence(Evidence::Recheck));
+    go(p, trail, &mut s, &h, Input::Evidence(Evidence::Recheck));
     assert_eq!(s.word(), &Word::Stale);
     assert_eq!(s.reask(), Some(&Reask::Spend));
 }
 
 #[test]
-fn production_proofs_orphaned_healed_without_a_hand() {
+fn reorg_announced_nobody_hears_go_server_ts_client_shape() {
+    both_machines(reorg_announced_nobody_hears_go_server_ts_client_shape_under);
+}
+
+fn production_proofs_orphaned_healed_without_a_hand_under(p: &Params, trail: &mut Vec<State>) {
     let mut h = TestHeaders::default();
     for n in [1, 2] {
         let txid = hash(n);
         let mut s = State::new(&txid);
         let old = proof(&txid, 100, n + 10);
         h.insert(&old, 100);
-        step(&mut s, &h, Input::Evidence(Evidence::Proof(old.clone())));
+        go(
+            p,
+            trail,
+            &mut s,
+            &h,
+            Input::Evidence(Evidence::Proof(old.clone())),
+        );
         mined(&s, 100);
         h.insert(&proof(&hash(3), 100, 20), 101);
-        step(&mut s, &h, Input::Evidence(Evidence::Chain(reorg(100))));
+        go(
+            p,
+            trail,
+            &mut s,
+            &h,
+            Input::Evidence(Evidence::Chain(reorg(100))),
+        );
         assert_eq!(s.word(), &Word::Stale);
         assert!(s
-            .step(&params(), &h, Input::Evidence(Evidence::Proof(old)))
+            .step(p, &h, Input::Evidence(Evidence::Proof(old)))
             .is_err());
         assert_eq!(s.word(), &Word::Stale);
         let new = proof(&txid, 102, n + 30);
         h.insert(&new, 102);
-        step(&mut s, &h, Input::Evidence(Evidence::Proof(new)));
+        go(p, trail, &mut s, &h, Input::Evidence(Evidence::Proof(new)));
         mined(&s, 102);
-        step(&mut s, &h, Input::Evidence(Evidence::Recheck));
+        go(p, trail, &mut s, &h, Input::Evidence(Evidence::Recheck));
         mined(&s, 102);
         assert_eq!(
             s.evidence().unwrap().header().merkle_root,
             h.headers[&102].merkle_root
         );
     }
+}
+
+#[test]
+fn production_proofs_orphaned_healed_without_a_hand() {
+    both_machines(production_proofs_orphaned_healed_without_a_hand_under);
 }
 
 #[test]
