@@ -775,3 +775,59 @@ fn handed_to_is_stored_by_its_serde_form() {
     assert_eq!(text, r#"{"instance":"arcade","at":1700000000}"#);
     assert_eq!(serde_json::from_str::<HandedTo>(&text).unwrap(), held);
 }
+
+/// A `conflicted` word under the latch: every chain event and an executed
+/// recheck leave the state whole, even when the competitor's block has been
+/// replaced (`Tracker.step_conflicted_latched`).
+#[test]
+fn a_conflicted_word_is_latched_under_every_chain_event_and_a_recheck() {
+    let mut h = TestHeaders::default();
+    let rival = competitor(2, 10, 3);
+    h.insert(&rival, 10);
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(&mut s, &h, hint(HintStatus::Accepted, 1));
+    step(
+        &mut s,
+        &h,
+        Input::Evidence(Evidence::Competitor(rival.clone())),
+    );
+    let before = s.clone();
+    let block = h.headers[&10].hash.clone();
+    let mut moved = h.clone();
+    moved.move_root(10, 300);
+    for headers in [&h, &moved] {
+        for input in [
+            Input::Evidence(Evidence::Chain(tip(11, 11))),
+            Input::Evidence(Evidence::Chain(fork(10))),
+            Input::Evidence(Evidence::Chain(reorg(9))),
+            Input::Evidence(Evidence::Chain(split(10))),
+            Input::Evidence(Evidence::Chain(split_resolved(10))),
+            Input::Evidence(Evidence::Chain(ChainEvent::Invalidated {
+                block_hash: block.clone(),
+            })),
+            Input::Evidence(Evidence::Recheck),
+        ] {
+            assert_eq!(s.step(&params(), headers, input), Ok(()));
+            assert_eq!(s, before);
+        }
+    }
+}
+
+/// A proof offered as a competitor's whose txid is the tracked one.
+#[test]
+fn a_competitor_proof_for_the_tracked_txid() {
+    let bytes = tx_bytes(1, 191);
+    let own = proof_of(&bytes, 10, 3);
+    let mut h = TestHeaders::default();
+    h.insert(&own, 10);
+    let mut s = State::measured(&bytes);
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(own)));
+    // The latch at this commit writes `conflicted` on itself.
+    assert_eq!(
+        s.word(),
+        &Word::Conflicted {
+            competitors: vec![s.txid().to_owned()]
+        }
+    );
+}
