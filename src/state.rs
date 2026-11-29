@@ -851,7 +851,9 @@ impl State {
     /// suspect. A host under [`Params::recheck_conflicted`] that wants the
     /// record read against today's headers feeds [`Evidence::Recheck`]. A
     /// version 1 row restores with an empty record and no prior word, which
-    /// never leaves `conflicted` by a recheck.
+    /// never leaves `conflicted` by a recheck; a competitor or a verdict that
+    /// joins it puts the row's own competitors on the record as named, so
+    /// they never leave either.
     ///
     /// The measured length returns as it was written: a version 2 row
     /// restores [`State::tx_len`], and a version 1 row restores unmeasured.
@@ -1187,6 +1189,7 @@ impl State {
                     gone: false,
                 };
                 if let Word::Conflicted { competitors } = &mut self.word {
+                    name_the_unrecorded(competitors, &mut self.rivals);
                     competitors.insert(0, competitor);
                     self.rivals.insert(0, entry);
                 } else {
@@ -1464,6 +1467,7 @@ impl State {
                     competitors: previous,
                 } = &mut self.word
                 {
+                    name_the_unrecorded(previous, &mut self.rivals);
                     previous.splice(0..0, competitors);
                     self.rivals.splice(0..0, named);
                 } else {
@@ -1473,6 +1477,22 @@ impl State {
                     self.prior = Some(before);
                 }
             }
+        }
+    }
+}
+
+/// Before a competitor joins a `Conflicted` word: each id of the word's list
+/// with no entry on the record goes on it as named, after the entries it
+/// holds, so the word's list and the record's standing ids are one set
+/// after the join. Only a restored version 1 row, whose record is empty,
+/// lists such an id: its competitors then stand as named ones and never
+/// leave by a chain event or a recheck. A row nothing joins is not touched.
+/// Ahead of the Lean: `Tracker.onCompetitor` and `Tracker.onVerdict` keep
+/// the record of such a state as it was.
+fn name_the_unrecorded(listed: &[TxId], rivals: &mut Vec<Competitor>) {
+    for id in listed {
+        if !rivals.iter().any(|r| &r.txid == id) {
+            rivals.push(Competitor::named(id.clone()));
         }
     }
 }
