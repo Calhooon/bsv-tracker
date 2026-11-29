@@ -85,6 +85,12 @@ fn reasks() -> Vec<(Reask, &'static str)> {
         (Reask::Age, "age"),
         (Reask::Spend, "spend"),
         (Reask::Reannounce, "reannounce"),
+        (
+            Reask::CompetitorGone {
+                competitors: vec!["bb".repeat(32)],
+            },
+            "competitor_gone",
+        ),
     ]
 }
 
@@ -124,7 +130,8 @@ fn the_lists_are_the_words_in_declaration_order() {
             "recheck",
             "age",
             "spend",
-            "reannounce"
+            "reannounce",
+            "competitor_gone"
         ]
     );
     let mut words: Vec<&str> = statuses().iter().map(|(_, w, _)| *w).collect();

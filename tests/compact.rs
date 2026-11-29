@@ -392,10 +392,12 @@ fn version_2_refusals() {
     v1[0] = 1;
     v1.extend_from_slice(&[1, 7]);
     malformed(&v1, "re-ask tag");
-    // Re-ask tag 8 is not read by this release.
-    let mut eight = bytes.clone();
-    eight[40] = 8;
-    malformed(&eight, "re-ask tag");
+    // Nor re-ask tag 8, which version 2 reads (for #47).
+    let mut v1 = State::new(&txid).to_compact();
+    v1.truncate(v1.len() - 5);
+    v1[0] = 1;
+    v1.extend_from_slice(&[1, 8, 0]);
+    malformed(&v1, "re-ask tag");
 
     // A handed word with no instance.
     let mut none = bytes[..41].to_vec();
@@ -411,13 +413,8 @@ fn version_2_refusals() {
         beside[34] = tag;
         malformed(&beside, "instances beside a word that holds none");
     }
-    // The record of competitors and the prior word are empty in this release.
-    let mut rivals = bytes.clone();
-    rivals[48] = 1;
-    malformed(&rivals, "competitors");
-    let mut prior = bytes.clone();
-    prior[49] = 1;
-    malformed(&prior, "prior word");
+    // The record of competitors and the prior word hold values since #47:
+    // their refusals are `the_record_and_the_prior_word_refusals`.
     // A version 1 row with the three fields is trailing.
     let mut long = State::new(&txid).to_compact();
     long[0] = 1;

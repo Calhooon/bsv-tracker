@@ -90,10 +90,14 @@ fn record(txid: &str, len: u64, height: u32, sibling: u64) -> Proof {
 }
 
 /// The version 1 bytes of a state version 1 can hold (no instance, no
-/// measure): version 2's with the opening byte `01` and its last four
-/// fields, each empty, cut.
+/// record of a conflict, no prior word, no measure): version 2's with the
+/// opening byte `01` and its last four fields, each empty, cut.
 fn version_1(s: &State) -> Option<Vec<u8>> {
-    if !s.handed_to().is_empty() || s.tx_len().is_some() {
+    if !s.handed_to().is_empty()
+        || !s.rivals().is_empty()
+        || s.prior().is_some()
+        || s.tx_len().is_some()
+    {
         return None;
     }
     let mut b = s.to_compact();

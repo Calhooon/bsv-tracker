@@ -355,6 +355,13 @@ fn conflicted_by_ids_and_text_state() -> State {
     s
 }
 
+/// A node's `conflicted` verdict puts its competitors on the record with no
+/// proof and keeps the word the conflict began from (`Tracker.onVerdict`,
+/// for #47): after the re-ask, no instance (`00`), a record of two (`02`:
+/// the id of `hash(8)`, then "Not-An-Id" as text, each with no length, no
+/// proof and no mark, `000000`), the prior word `unknown` (`0100`) and no
+/// measured length (`00`). Before #47 the record and the prior word were
+/// held empty, and the bytes ended `000000000000000000`.
 #[test]
 fn conflicted_by_ids_and_text() {
     golden(
@@ -363,7 +370,8 @@ fn conflicted_by_ids_and_text() {
         concat!(
             "02000000000000000000000000000000000000000000000000000000000000000001070200000000",
             "000000000000000000000000000000000000000000000000000000000801094e6f742d416e2d4964",
-            "000000000000000000",
+            "0000000000000200000000000000000000000000000000000000000000000000000000000000000800",
+            "000001094e6f742d416e2d4964000000010000",
         ),
     );
 }
@@ -632,10 +640,23 @@ fn version_1_bytes_still_restore() {
             assert_eq!(restored.hints(), built.hints(), "{name}");
             assert_eq!(restored.last_hint_at(), built.last_hint_at(), "{name}");
             assert_eq!(restored.txid(), built.txid(), "{name}");
+        } else if matches!(built.word(), Word::Conflicted { .. }) {
+            // A version 1 row restores with an empty record and no prior
+            // word; the state a verdict builds since #47 holds both.
+            assert_eq!(restored.word(), built.word(), "{name}");
+            assert_eq!(restored.evidence(), built.evidence(), "{name}");
+            assert_eq!(restored.hints(), built.hints(), "{name}");
+            assert_eq!(restored.reask(), built.reask(), "{name}");
+            assert_eq!(restored.suspect(), built.suspect(), "{name}");
+            assert_eq!(restored.txid(), built.txid(), "{name}");
+            assert_eq!(built.rivals().len(), 2, "{name}");
+            assert_eq!(built.prior(), Some(&Word::Unknown), "{name}");
         } else {
             assert_eq!(restored, built, "{name}");
         }
         assert!(restored.handed_to().is_empty(), "{name}");
+        assert!(restored.rivals().is_empty(), "{name}");
+        assert_eq!(restored.prior(), None, "{name}");
     }
 }
 
@@ -643,7 +664,11 @@ fn version_1_bytes_still_restore() {
 fn version_2_is_version_1_with_four_empty_fields() {
     for (name, build, v1) in VERSION_1 {
         let built = build();
-        assert_eq!(hex(&built.to_compact()), version_2_of(v1), "{name}");
+        // The conflicted state of record holds a record since #47
+        // (`conflicted_by_ids_and_text`); its version 1 row holds none.
+        if !matches!(built.word(), Word::Conflicted { .. }) {
+            assert_eq!(hex(&built.to_compact()), version_2_of(v1), "{name}");
+        }
         let from_1 = State::from_compact(&unhex(v1)).unwrap();
         let from_2 = State::from_compact(&unhex(&version_2_of(v1))).unwrap();
         assert_eq!(from_2, from_1, "{name}");
@@ -779,10 +804,10 @@ fn handed_refusals() {
         &format!("{v1}00000000000107"),
         malformed("re-ask tag"),
     );
-    // Re-ask tag 8 is not read by this release.
+    // Nor re-ask tag 8, which version 2 reads since #47.
     refused(
-        "re-ask tag 8",
-        &format!("{o}09000000000108010361726305000000"),
+        "version 1, re-ask tag 8",
+        &format!("{v1}0000000000010800"),
         malformed("re-ask tag"),
     );
     // A handed word with no instance.
@@ -808,17 +833,8 @@ fn handed_refusals() {
             malformed("instances beside a word that holds none"),
         );
     }
-    // The record of competitors and the prior word are empty in this release.
-    refused(
-        "a competitor",
-        &format!("{o}09000000000107010361726305010000"),
-        malformed("competitors"),
-    );
-    refused(
-        "a prior word",
-        &format!("{o}09000000000107010361726305000100"),
-        malformed("prior word"),
-    );
+    // The record of competitors and the prior word hold values since #47:
+    // their refusals are `record_refusals`.
     // The length's byte is the last: without it the bytes end inside a field.
     refused(
         "no length field",
@@ -828,27 +844,27 @@ fn handed_refusals() {
 }
 
 /// One instance written into each of the ten states of record (each of them
-/// holds none) is refused beside every word but `conflicted`, which keeps
-/// a list for its return, and there it restores.
+/// holds none) is refused beside every word, `conflicted` among them, whose
+/// version 1 row holds no prior word. Beside `conflicted` whose prior word
+/// is `handed` (`0109`) the instance is the list kept for its return, and
+/// there it restores (for #47).
 #[test]
 fn an_instance_beside_each_word_of_record() {
-    for (name, build, _) in VERSION_1 {
-        let s = build();
-        let bytes = hex(&s.to_compact());
-        // The instances, the competitors, the prior word and the length.
-        assert!(bytes.ends_with("00000000"), "{name}");
-        let (head, tail) = bytes.split_at(bytes.len() - 8);
-        let with = format!("{head}010361726305{}", &tail[2..]);
-        if matches!(s.word(), Word::Conflicted { .. }) {
-            let restored = State::from_compact(&unhex(&with)).unwrap();
+    for (name, _, v1) in VERSION_1 {
+        // The instance after the re-ask, then no competitor, no prior word
+        // and no length.
+        let with = format!("02{}010361726305000000", &v1[2..]);
+        refused(
+            name,
+            &with,
+            CompactError::Malformed("instances beside a word that holds none"),
+        );
+        if v1[66..].starts_with("07") {
+            let handed = format!("02{}01036172630500010900", &v1[2..]);
+            let restored = State::from_compact(&unhex(&handed)).unwrap();
             assert_eq!(restored.handed_to(), &[HandedTo::new("arc", 5)], "{name}");
-            assert_eq!(hex(&restored.to_compact()), with, "{name}");
-        } else {
-            refused(
-                name,
-                &with,
-                CompactError::Malformed("instances beside a word that holds none"),
-            );
+            assert_eq!(restored.prior(), Some(&Word::Handed), "{name}");
+            assert_eq!(hex(&restored.to_compact()), handed, "{name}");
         }
     }
 }
