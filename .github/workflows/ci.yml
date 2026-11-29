@@ -159,13 +159,19 @@ jobs:
           grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored' proof_length.out
 
       # tests/vectors/tracker/rows_of_record.json: the Lean's rows of the word
-      # handed, under the machine without the recheck
+      # handed, under the machine without the recheck; the rows of the record
+      # and the door, of LeafRows and the crate's own, each under its own
+      # machine; and the latch's rows again through the door where
+      # stepRecheck_eq_step covers them
       - name: The tracker's rows of record
         run: |
           cargo test --locked --test tracker_rows -- --exact --nocapture \
-            rows_of_record_handed | tee tracker_rows.out
+            rows_of_record_handed \
+            rows_of_record_recheck | tee tracker_rows.out
           grep -q '^rows_of_record_handed: 46 rows under step, 0 divergences, 0 not spelled$' tracker_rows.out
-          grep -q '^test result: ok. 1 passed; 0 failed; 0 ignored' tracker_rows.out
+          grep -q '^rows_of_record_recheck: 53 rows, 45 under recheck and 8 under step, 0 divergences, 1 not spelled, 0 ahead of the Lean$' tracker_rows.out
+          grep -q '^rows_of_record_latch_through_the_door: 52 of 54 rows of the latch covered by stepRecheck_eq_step and replayed under recheck, 1 not covered, 0 divergences, 1 not spelled$' tracker_rows.out
+          grep -q '^test result: ok. 2 passed; 0 failed; 0 ignored' tracker_rows.out
 
   # The wallet, the overlay engine and the app layer host this crate in wasm.
   wasm32:
