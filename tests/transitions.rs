@@ -8,7 +8,7 @@
     clippy::panic
 )]
 mod common;
-use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
+use bsv_rs::transaction::{MerkleHash, MerklePath, MerklePathLeaf, Txid};
 use bsv_tracker::*;
 use common::*;
 use std::cell::Cell;
@@ -78,45 +78,72 @@ fn malformed_sdk_paths_are_rejected_before_root_reduction() {
     assert!(Proof::with_stated_len(
         "not a txid",
         STATED_LEN,
-        MerklePath::from_coinbase_txid(&txid, 1)
+        MerklePath::from_coinbase_txid(txid.parse().unwrap(), 1)
     )
     .is_err());
     assert!(Proof::with_stated_len(
         hash(2),
         STATED_LEN,
-        MerklePath::from_coinbase_txid(&txid, 1)
+        MerklePath::from_coinbase_txid(txid.parse().unwrap(), 1)
     )
     .is_err());
-    // bsv-rs 0.9.0-beta.8 (#817): a walk that pairs a hash holding a character
-    // that is not hex is refused, where 0.9.0-beta.7 dropped that side of the
-    // pair. The path is an invalid proof at the constructor and reaches no
-    // header check.
-    let with_sibling = |sibling: String| MerklePath {
-        block_height: 1,
-        path: vec![vec![
-            MerklePathLeaf::new_txid(0, txid.clone()),
-            MerklePathLeaf::new(1, sibling),
-        ]],
+}
+
+/// Issue 44: a sibling that is not 64 hex digits is no node of a path. The
+/// leaf that would hold it cannot be built, so no path or proof holds one;
+/// until bsv-rs 0.9 a sibling of 62 or 63 digits was paired and reduced to a
+/// root no header carries.
+#[test]
+fn a_sibling_that_is_not_64_hex_digits_cannot_be_built() {
+    for sibling in [
+        "zz".repeat(32),
+        hash(2)[..63].to_string(),
+        "ab".repeat(31),
+        "ab".repeat(33),
+        String::new(),
+    ] {
+        assert!(MerkleHash::from_hex(&sibling).is_err(), "{sibling:?}");
+        assert!(Txid::from_hex(&sibling).is_err(), "{sibling:?}");
+    }
+    let txid = hash(1);
+    let of = |sibling: &str| {
+        let leaves = vec![
+            MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+            MerklePathLeaf::new(1, sibling.parse().unwrap()),
+        ];
+        Proof::with_stated_len(&txid, STATED_LEN, MerklePath::new(1, vec![leaves]).unwrap())
+            .unwrap()
+    };
+    // Upper case names the same node.
+    let sibling = "ab".repeat(32);
+    assert_eq!(of(&sibling), of(&sibling.to_ascii_uppercase()));
+}
+
+/// BRC-240, through bsv-rs: a step on the txid's own path whose two nodes are
+/// the 64 bytes of a transaction proves nothing, by either road to a proof.
+#[test]
+fn a_step_that_decodes_as_a_transaction_is_no_proof() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("vectors/brc237/t64.json")).unwrap();
+    let raw = v["raw_tx"].as_str().unwrap();
+    let raw: Vec<u8> = (0..64)
+        .map(|i| u8::from_str_radix(&raw[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let left = Txid::from_wire_bytes(raw[..32].try_into().unwrap());
+    let of = |right: [u8; 32]| {
+        let leaves = vec![
+            MerklePathLeaf::new_txid(0, left),
+            MerklePathLeaf::new(1, MerkleHash::from_wire_bytes(right)),
+        ];
+        let path = MerklePath::new(1, vec![leaves]).unwrap();
+        Proof::with_stated_len(left.to_string(), STATED_LEN, path)
     };
     assert!(matches!(
-        Proof::with_stated_len(&txid, STATED_LEN, with_sibling("zz".repeat(32))),
+        of(raw[32..].try_into().unwrap()),
         Err(CheckError::InvalidProof(_))
     ));
-    // A sibling that is hex of another length is paired as bsv-rs pairs it
-    // (the reference's concatenation): the path reduces, to a root the
-    // well-formed proof of the txid does not have, so a true header answers
-    // RootMismatch for it and no word moves.
-    let good = Proof::with_stated_len(&txid, STATED_LEN, with_sibling(hash(2)))
-        .unwrap()
-        .root()
-        .unwrap();
-    for sibling in [hash(2)[..63].to_string(), "ab".repeat(31)] {
-        let root = Proof::with_stated_len(&txid, STATED_LEN, with_sibling(sibling))
-            .unwrap()
-            .root()
-            .unwrap();
-        assert_ne!(root, good);
-    }
+    // The same txid beside a node that completes no transaction.
+    assert!(of([0xff; 32]).is_ok());
 }
 
 #[test]

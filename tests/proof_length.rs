@@ -553,7 +553,10 @@ fn brc237_t64_is_never_proven() {
     assert_eq!(raw.len() as u64, AMBIGUOUS_TX_LEN);
     assert_eq!(txid_of(&raw), txid);
     assert_eq!(path.block_height, height);
-    assert_eq!(path.compute_root(Some(txid)).unwrap(), root);
+    assert_eq!(
+        path.compute_root(Some(txid.parse().unwrap())).unwrap(),
+        root
+    );
     let mut header_root = header[36..68].to_vec();
     header_root.reverse();
     assert_eq!(unhex(root), header_root);

@@ -14,8 +14,8 @@ pub fn path_of(txid: &str, height: u32, sibling: u64) -> MerklePath {
     MerklePath::new(
         height,
         vec![vec![
-            MerklePathLeaf::new_txid(0, txid.into()),
-            MerklePathLeaf::new(1, hash(sibling)),
+            MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+            MerklePathLeaf::new(1, hash(sibling).parse().unwrap()),
         ]],
     )
     .unwrap()
@@ -60,7 +60,7 @@ impl TestHeaders {
             p.height(),
             Header {
                 hash: hash(block),
-                merkle_root: p.path().compute_root(Some(p.txid())).unwrap(),
+                merkle_root: p.root().unwrap(),
             },
         );
     }
@@ -255,7 +255,7 @@ pub fn mined(s: &State, height: u32) {
         evidence
             .proof()
             .path()
-            .compute_root(Some(s.txid()))
+            .compute_root(Some(s.txid().parse().unwrap()))
             .unwrap(),
         evidence.header().merkle_root
     );

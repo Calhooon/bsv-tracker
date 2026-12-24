@@ -35,12 +35,19 @@
 //! payload), its observed time (a varint) and its verdict (`0`, or `1` and the
 //! status, the optional height, the optional reason and the competitor ids).
 //! A path is its block height, a varint count of levels, and per level a
-//! varint count of leaves, each an offset (a varint), a flag byte (`1`
-//! duplicate, `2` txid, `4` a hash follows) and the hash (an id).
+//! varint count of leaves, each an offset (a varint) and a flag byte: `1` a
+//! duplicate, with nothing after it; `4` a hash, or `6` a txid, with its 32
+//! bytes after it (an id).
 //!
 //! The decoder accepts only the bytes the encoder writes: a non-canonical
 //! varint, an id written as text that has the raw form, a flag outside its set
-//! or trailing bytes are each refused. So are, as [`CompactError::Malformed`]:
+//! or trailing bytes are each refused. One text is still read that is no
+//! longer written: a leaf's or a header's hash of 64 hex digits in upper case,
+//! which an earlier release kept as the host gave it, restores in lower case.
+//! Refused too, as [`CompactError::Malformed`]: a leaf whose flags are
+//! none of those three, so one with no hash that is not a duplicate and a
+//! duplicate with a hash (`leaf flags`); a leaf's hash that is not 64 hex
+//! digits (`leaf hash`);
 //! word tag `9` or re-ask tag `7` or `8` under version 1 (`word tag`,
 //! `re-ask tag`); a `handed` word with no instance
 //! (`handed word with no instance`); an instance named twice
@@ -71,7 +78,7 @@ use crate::{
     CheckError, CheckedProof, Competitor, HandedTo, Header, Height, Hint, HintStatus, Proof, Reask,
     Timestamp, TxId, Verdict, Word, AMBIGUOUS_TX_LEN,
 };
-use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
+use bsv_rs::transaction::{MerkleHash, MerklePath, MerklePathLeaf, Txid};
 use std::fmt;
 
 /// The version byte [`State::to_compact`](crate::State::to_compact) writes.
@@ -356,12 +363,15 @@ impl Writer {
             self.len(level.len());
             for leaf in level {
                 self.varint(leaf.offset);
-                let flags = u8::from(leaf.duplicate)
-                    | (u8::from(leaf.txid) << 1)
-                    | (u8::from(leaf.hash.is_some()) << 2);
+                let hash = leaf.hash();
+                let flags = u8::from(leaf.is_duplicate())
+                    | (u8::from(leaf.is_txid()) << 1)
+                    | (u8::from(hash.is_some()) << 2);
                 self.byte(flags);
-                if let Some(hash) = &leaf.hash {
-                    self.id(hash);
+                if let Some(hash) = hash {
+                    // An id in its raw form: the bytes in text order.
+                    self.byte(0);
+                    self.0.extend_from_slice(&hash.to_display_bytes());
                 }
             }
         }
@@ -601,20 +611,18 @@ impl Reader<'_> {
             let mut level = Vec::with_capacity(n);
             for _ in 0..n {
                 let offset = self.varint()?;
-                let flags = self.byte()?;
-                if flags & !0b111 != 0 {
-                    return Err(CompactError::Malformed("leaf flags"));
-                }
-                let hash = if flags & 4 == 0 {
-                    None
-                } else {
-                    Some(self.id()?)
-                };
-                level.push(MerklePathLeaf {
-                    offset,
-                    hash,
-                    txid: flags & 2 != 0,
-                    duplicate: flags & 1 != 0,
+                let malformed = |_| CompactError::Malformed("leaf hash");
+                level.push(match self.byte()? {
+                    1 => MerklePathLeaf::new_duplicate(offset),
+                    4 => {
+                        let hash = MerkleHash::from_hex(&self.id()?).map_err(malformed)?;
+                        MerklePathLeaf::new(offset, hash)
+                    }
+                    6 => {
+                        let txid = Txid::from_hex(&self.id()?).map_err(malformed)?;
+                        MerklePathLeaf::new_txid(offset, txid)
+                    }
+                    _ => return Err(CompactError::Malformed("leaf flags")),
                 });
             }
             path.push(level);

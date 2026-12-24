@@ -214,7 +214,11 @@ fn mined_implies_checked_proof() {
                         prop_assert_eq!(mined.checked(), checked);
                         prop_assert_eq!(checked.proof().txid(), s.txid());
                         prop_assert_eq!(
-                            checked.proof().path().compute_root(Some(s.txid())).unwrap(),
+                            checked
+                                .proof()
+                                .path()
+                                .compute_root(Some(s.txid().parse().unwrap()))
+                                .unwrap(),
                             checked.header().merkle_root.clone()
                         );
                         prop_assert!(checked.depth() >= 1);

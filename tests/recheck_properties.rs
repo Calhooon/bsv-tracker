@@ -889,7 +889,10 @@ fn mined_rests_on_its_leaf() {
             prop_assert_eq!(c.proof().txid(), e.after.txid());
             prop_assert_eq!(c.proof().height(), m.height());
             prop_assert_eq!(
-                c.proof().path().compute_root(Some(e.after.txid())).unwrap(),
+                c.proof()
+                    .path()
+                    .compute_root(Some(e.after.txid().parse().unwrap()))
+                    .unwrap(),
                 c.header().merkle_root.clone()
             );
         }
