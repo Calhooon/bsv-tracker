@@ -318,8 +318,9 @@ impl std::error::Error for DecodeError {}
 ///
 /// Each hash, root and txid, and the hash in a split's key, is read in either
 /// case and lowercased before the event's fields are compared; `chainWork` is
-/// kept as sent. An event a host builds by hand is taken as it is written, so
-/// the host writes its hashes in lower case.
+/// kept as sent. An event a host builds by hand passes no decoder and keeps
+/// the text it was given; the tracker, a state and the doubts read its hashes
+/// in either case.
 ///
 /// # Errors
 ///

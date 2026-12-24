@@ -281,6 +281,9 @@ impl Tracker {
     /// those words, never by the chain. Each runs the door
     /// ([`State::step`], "The two machines"). With the mode off the selection
     /// and every output are the latch's.
+    ///
+    /// An invalidation's hash is looked up in lower case, as the indexes hold
+    /// it, so an event a host builds by hand in upper case selects its words.
     // By reference would break the public API; a later minor (bsv-stack-lean #134).
     #[allow(clippy::needless_pass_by_value)]
     pub fn on_chain<H: Headers + ?Sized>(
@@ -295,7 +298,7 @@ impl Tracker {
             | ChainEvent::SplitResolved { fork_height, .. } => self.at_or_above(*fork_height),
             ChainEvent::Invalidated { block_hash } => self
                 .headers
-                .get(block_hash)
+                .get(&block_hash.to_ascii_lowercase())
                 .map(|ids| ids.iter().cloned().collect())
                 .unwrap_or_default(),
             ChainEvent::Tip { .. } => self.suspect.iter().cloned().collect(),
@@ -322,7 +325,7 @@ impl Tracker {
                     .collect(),
                 ChainEvent::Invalidated { block_hash } => self
                     .rival_headers
-                    .get(block_hash)
+                    .get(&block_hash.to_ascii_lowercase())
                     .cloned()
                     .unwrap_or_default(),
                 _ => BTreeSet::new(),
