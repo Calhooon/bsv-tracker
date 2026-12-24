@@ -90,9 +90,10 @@ fn malformed_sdk_paths_are_rejected_before_root_reduction() {
 }
 
 /// Issue 44: a sibling that is not 64 hex digits is no node of a path. The
-/// leaf that would hold it cannot be built, so no path or proof holds one;
-/// until bsv-rs 0.9 a sibling of 62 or 63 digits was paired and reduced to a
-/// root no header carries.
+/// leaf that would hold it cannot be built, so no path or proof holds one.
+/// Until bsv-rs 0.9 a sibling of 62 or 63 digits was paired. It reduced to a
+/// root no header carries, but for a right-hand sibling that had lost its
+/// leading zero: that one was padded back and reduced to the true root.
 #[test]
 fn a_sibling_that_is_not_64_hex_digits_cannot_be_built() {
     for sibling in [
@@ -860,7 +861,7 @@ fn a_competitor_proof_for_the_tracked_txid() {
     let mut h = TestHeaders::default();
     h.insert(&own, 10);
     for recheck in [false, true] {
-        let params = params().with_recheck_conflicted(recheck);
+        let params = params().with_doors(recheck);
         let mut s = State::measured(&bytes);
         step(&mut s, &h, Input::Host(HostAction::Build));
         let before = s.clone();
@@ -1008,7 +1009,7 @@ fn a_competitors_length_and_the_tracked_measure_are_kept_apart() {
 
 /// The machine with the door.
 fn door() -> Params {
-    params().with_recheck_conflicted(true)
+    params().with_doors(true)
 }
 
 /// Headers that carry X's root at 10 (`hX`), the same height with another

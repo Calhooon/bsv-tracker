@@ -379,9 +379,9 @@ fn a_mined_row_of_version_1_restores_unmeasured_and_stays_mined() {
         h.insert(&p, 10);
         let mut s = State::new(&txid);
         step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
-        // Version 1 is version 2 without its last four fields.
-        let v2 = s.to_compact();
-        let mut v1 = v2[..v2.len() - 4].to_vec();
+        // Version 1 is version 3 without its last five fields.
+        let v3 = s.to_compact();
+        let mut v1 = v3[..v3.len() - 5].to_vec();
         v1[0] = 1;
 
         let mut restored = State::from_compact(&v1).unwrap();
