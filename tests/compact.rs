@@ -584,6 +584,42 @@ fn a_stored_step_that_decodes_as_a_transaction_is_refused() {
     ));
 }
 
+/// A competitor is another transaction: a stored row whose competitor is the
+/// tracked transaction is refused, whatever case the competitor's id is
+/// written in. The form keeps an id that is not lower case as text.
+#[test]
+fn a_stored_competitor_that_is_the_tracked_transaction_is_refused_in_any_case() {
+    let txid = "ab".repeat(32);
+    let mut s = State::new(&txid);
+    step(
+        &mut s,
+        &TestHeaders::default(),
+        Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
+            competitors: vec![hash(9)],
+        })),
+    );
+    let bytes = s.to_compact();
+    // The record's one competitor, `00 id` then `00 00 00`, before the prior
+    // word `01 00` and no measured length `00`.
+    let at = bytes.len() - 39;
+    assert_eq!(bytes[at], 0);
+    assert_eq!(&bytes[at + 1..at + 33], hex_bytes(&hash(9)));
+    let naming = |id: Vec<u8>| {
+        let mut row = bytes.clone();
+        row.splice(at..at + 33, id);
+        State::from_compact(&row)
+    };
+    let text = |id: &str| -> Vec<u8> { [1, 64].into_iter().chain(id.bytes()).collect() };
+    let raw = |id: &str| -> Vec<u8> { [0].into_iter().chain(hex_bytes(id)).collect() };
+    let own = Err(CompactError::Evidence(CheckError::TxidMismatch));
+    assert_eq!(naming(raw(&txid)), own, "lower case");
+    assert_eq!(naming(text(&txid.to_ascii_uppercase())), own, "upper case");
+    assert_eq!(naming(text(&"aB".repeat(32))), own, "mixed case");
+    // Another transaction's id restores in either case.
+    assert!(naming(raw(&"cd".repeat(32))).is_ok());
+    assert!(naming(text(&"CD".repeat(32))).is_ok());
+}
+
 #[test]
 fn a_restored_mined_word_is_rechecked_before_it_counts() {
     let txid = hash(1);

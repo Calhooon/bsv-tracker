@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash of an event is one text whatever case it was sent in (#28). The compact form stays at version 2 and every row this crate wrote from well-formed hashes restores as before.
+bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash of an event is one text whatever case it was sent in (#28). The compact form stays at version 2 and every row this crate wrote from well-formed hashes restores as before, but for a row that names the tracked transaction as its own competitor in another case (item 9).
 
 ### Hosts: what a host of 0.9.0-beta.11 changes
 
@@ -14,6 +14,7 @@ bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits 
 6. **The hashes of an event are lowercased as it is decoded** (#28), by `decode_envelope` and by serde alike: each hash, root and txid, and the hash in a split's key, before the fields are compared. An event that mixes cases was refused, and a feed read in order stopped at it; it is now the event. A fork or a split whose two tips are one hash in two cases is refused. `chainWork` is kept as sent.
 7. **The header a checked proof keeps holds its hash in lower case** (`CheckedProof::header`), so an invalidation finds the word checked against its block when the host's headers are written in upper case too. A host that compares that hash with its own upper-case text compares in either case. A `ChainEvent` a host builds by hand passes no decoder and is matched in any case too: an `Invalidated` finds its block's words, `mined` and `conflicted`, through `Tracker::on_chain` and `State::step` alike, and a split's key closes whatever case its hash or its `split:` prefix is written in.
 8. **A header's merkle root is compared in either case**, and the header a checked proof keeps holds it in lower case. A host whose headers write roots in upper case had every proof refused with `CheckError::RootMismatch`; a host whose header source changed case between two reads had a `mined` word read `stale`, and under `Params::recheck_conflicted` a standing competitor read as gone. The same root is now the same root at the proof's check, the recheck, the competitor's recheck, the spend guard and `doubts::may_enter`.
+9. **A stored row whose competitor is the tracked transaction is refused in any case** (#28), `CompactError::Evidence` with `CheckError::TxidMismatch`. It was refused when the two ids were spelled alike and restored when the competitor's was in another case. The host tracks the transaction again, as for every refused row.
 
 ## [0.9.0-beta.11] - 2026-11-29
 

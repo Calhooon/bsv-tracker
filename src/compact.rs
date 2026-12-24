@@ -61,10 +61,10 @@
 //! length beside a competitor with no proof (`named competitor with a
 //! length`); and a competitor with no proof marked gone, which has no root
 //! to lose (`named competitor marked gone`). As [`CompactError::Evidence`]: a
-//! competitor that is the tracked transaction, or whose proof is another
-//! transaction's ([`CheckError::TxidMismatch`]); a competitor's length of 64
-//! ([`CheckError::AmbiguousLength`]); and a competitor's record that does not
-//! hold together. The record restores exactly, its competitors not marked
+//! competitor that is the tracked transaction, its id in any case, or whose
+//! proof is another transaction's ([`CheckError::TxidMismatch`]); a
+//! competitor's length of 64 ([`CheckError::AmbiguousLength`]); and a
+//! competitor's record that does not hold together. The record restores exactly, its competitors not marked
 //! suspect; its stored proofs are read back as records, never checked against
 //! headers.
 //!
@@ -579,7 +579,9 @@ impl Reader<'_> {
     /// its txid, its length, its checked proof and its mark.
     fn competitor(&mut self, tracked: &str) -> Result<Competitor, CompactError> {
         let txid = self.id()?;
-        if txid == tracked {
+        // An id that is not lower case is stored as text, so it is compared
+        // in any case: a spelling never carries the tracked txid past here.
+        if txid.eq_ignore_ascii_case(tracked) {
             return Err(CompactError::Evidence(CheckError::TxidMismatch));
         }
         let tx_len = self.option(Self::varint)?;
