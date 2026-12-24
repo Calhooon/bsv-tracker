@@ -1,6 +1,6 @@
 # Mapping to the executable charter
 
-[SRC] All Lean citations on this page refer to `bsv-stack-lean@a7ef91de104944e3b02c920a935e8549c19dcc89 lean/Tracker.lean` (blob `c2a6045a`), apart from the section "The length of a transaction", which names its own commit. The charter is `docs/charters/tracker.md` at the same pin. The Rust projection is an implementation under test, not a new node rule. `tests/vectors/tracker/rows_of_record.json` names the same commit and blob as its source.
+[SRC] All Lean citations on this page refer to `bsv-stack-lean@a7ef91de104944e3b02c920a935e8549c19dcc89 lean/Tracker.lean` (blob `c2a6045a`), apart from the sections "The length of a transaction" and "The take heard for an `abandoned` word", which name their own commits. The charter is `docs/charters/tracker.md` at the same pin. The Rust projection is an implementation under test, not a new node rule. `tests/vectors/tracker/rows_of_record.json` names both this page's commit and the take's section's as its sources.
 
 | definition | Rust surface | reading |
 |---|---|---|
@@ -13,9 +13,9 @@
 | `onReorg`, `onFork`, lines 528, 535 | `State::on_chain` | at-or-above comparison bounds the words; a reorg or an invalidation runs `recheck`, stale only when the stored root is not the active header's root (ruling (5), 2026-10-20 19:4xZ) |
 | `onInvalidated`, line 545 | `State::on_chain` | match the checked header hash; keep the old evidence |
 | `onChain`, line 553 | `State::on_chain`, `Tracker::on_chain` | tip touches suspect only; frozen and tipAge move no word |
-| `onVerdict`, line 586 | `State::on_verdict` | mined proof outranks a node's mempool verdict; new competitors precede old ones and go on the record with no proof |
-| `step`, `run`, lines 600, 608 | `State::step` with `Params::recheck_conflicted` off, sequential calls | headers are a snapshot per input, with no internal effect loop |
-| `stepRecheck`, `runRecheck`, lines 2462, 2471 | `State::step` with `Params::recheck_conflicted` on | the machine with the door: see "The tenth word and the record of a conflict" |
+| `onVerdict`, line 586 | `State::on_verdict` | mined proof outranks a node's mempool verdict; new competitors, the tracked transaction's own id left out, precede old ones and go on the record with no proof |
+| `step`, `run`, lines 600, 608 | `State::step` with `Params::doors` off, sequential calls | headers are a snapshot per input, with no internal effect loop |
+| `stepRecheck`, `runRecheck`, lines 2462, 2471 | `State::step` with `Params::doors` on | the machine with the doors: see "The tenth word and the record of a conflict" and "The take heard for an `abandoned` word" |
 | `reorgReask`, line 1215 | `Tracker` mined-height range index | exactly affected txids, bounded by what the host tracks |
 
 [D] Differences of representation: real owned BRC-74 paths replace Lean's reduced `(height, root)`; `Mined` wraps an immutable checked capability and derives its height; the capability and state's record share an allocation. Header and proof failures add a returned `CheckError` after the Lean-compatible re-ask update. Header freshness and tip coherence are host obligations; checking a proof above the host's tip fails closed. The retained depth is a snapshot annotation, not a Lean word field. Rust heights and times are finite. An overflowing age deadline remains not due, matching the natural-number comparison. Raw `Verdict` metadata is retained beside its reduced hint and never read by evidence transitions.
@@ -73,18 +73,38 @@
 | `rivalAtOrAbove`, `rivalCheckedAgainst`, `onChainConflict`, lines 2437, 2444, 2452 | `Evidence::Chain` on a `conflicted` word, under the door | new | a reorg at or below a standing competitor's height marks and rechecks; an invalidation of a standing competitor's checked header marks and rechecks; a fork at or below one marks it with `Reask::Fork`; a tip rechecks a marked word |
 | `Reask.competitorGone`, line 232 | `Reask::CompetitorGone { competitors }`, label `competitor_gone`, compact re-ask tag `8` | new | fetch the tracked transaction's proof and the named competitors' again |
 | `conflictedAtOrAbove`, `conflictReask`, `conflictReads`, lines 3120, 3125, 3129 | `Tracker::on_chain`, two indexes of the `conflicted` words (their standing checked competitors' heights and headers) | changed, under the door alone | the selection adds those words after the `mined` ones, no txid twice; one header read per standing competitor with a proof (`conflictReads_le`); with the door off the selection and every output are the latch's |
-| (the choice of machine) | `Params::recheck_conflicted: bool`, `false` in `Params::new`; `Params::with_recheck_conflicted` | new (`Params` is `#[non_exhaustive]`) | which of `step` and `stepRecheck` the host runs |
+| (the choice of machine) | `Params::doors: bool`, `false` in `Params::new`; `Params::with_doors` | new (`Params` is `#[non_exhaustive]`) | which of `step` and `stepRecheck` the host runs |
 
-`State`'s equality compares the list of instances, the record and the prior word. The compact form carries all three (version 2; `src/compact.rs`'s module page is its table): a version 1 row reads as the same state with the list and the record empty and no prior word.
+`State`'s equality compares the list of instances, the record and the prior word. The compact form carries all three since version 2 (`src/compact.rs`'s module page is its table): a version 1 row reads as the same state with the list and the record empty and no prior word.
 
 ### The two machines
 
-The Lean keeps two functions, `step` and `stepRecheck`, equal on every input but a chain event or an executed recheck that finds a `conflicted` word (`stepRecheck_eq_step`, line 2705). The crate is one `State::step` that reads `Params::recheck_conflicted`, so a host chooses once, in its `Params`: `State::step` takes them as its argument, and `Tracker::apply` and `Tracker::on_chain` take none, since the tracker holds the `Params` it was given by `Tracker::new`, which is where a host of the tracker picks the mode.
+The Lean keeps two functions, `step` and `stepRecheck`, equal on every input but a chain event or an executed recheck that finds a `conflicted` word (`stepRecheck_eq_step`, line 2705) and, since the take's door below, a take that finds an `abandoned` one. The crate is one `State::step` that reads `Params::doors`, so a host chooses once, in its `Params`: `State::step` takes them as its argument, and `Tracker::apply` and `Tracker::on_chain` take none, since the tracker holds the `Params` it was given by `Tracker::new`, which is where a host of the tracker picks the mode.
 
 - **The latch**, the default (`false`, the Lean's `step`). A `conflicted` word stays `conflicted` under every chain event and recheck (`step_conflicted_latched`, line 2671). It leaves only by the transaction's own checked proof, which writes `mined` from any word (`returned_then_mined`), or by a node's `rejected`.
 - **The door** (`true`, the Lean's `stepRecheck`). A `conflicted` word meeting `Evidence::Chain` or `Evidence::Recheck` goes through the recheck of the conflict; every other input is the latch's step. The recheck reads the host's header at each standing competitor's height that carries a proof, one read each, and nothing more: no depth, no doubt and no clock. What starts it is a row of the feed or the host's executed recheck, never a timer.
 
 Both machines answer the length rule, the refusal of the tracked txid as its own competitor, and every arm of the tenth word alike. A host turns the door on only when its own rules for a returned word are ready: a coin it released while the payment read `conflicted` is still released after the return unless the host locks it back.
+
+### The take heard for an `abandoned` word
+
+[SRC] Mirrored from `bsv-stack-lean@d97c7b2d2b2fe3035f2bdec086ac197969b03fa3 lean/Tracker.lean` (blob `2e9fd159fd0de8e40c889edf4d7a374d7db78d36`).
+
+| Lean | Rust surface | what the crate answers |
+|---|---|---|
+| `HintStatus.isTake` | crate-private | an acceptance, a sighting, a courier's mempool presence; a claimed block is none |
+| `onTakeBack`, inside `stepRecheck` | `State::step` with `Params::doors` on, before the match every input goes through | a take on `abandoned` gives what it gives a `built` payment (`announced`, or `seen` for a sighting), is recorded as any hint, and writes the mark; the evidence, the suspect mark, the record, the prior word and the length stay |
+| `State.retaken` | `State::retaken() -> bool` | the door brought this payment back at least once; no other step writes it and none clears it |
+
+What stays dead over the doors: `abandoned` under any other hint and under a second hand-over; `rejected` and `conflicted` under every take. With `Params::doors` off, `abandoned` stays under every hint. The door sits in `State::step` and never in `State::on_hint`, which the latch shares. No host act takes `announced` or `seen` back to `abandoned`, so one end is undone at most once.
+
+The compact form carries the mark as its last byte, version 3. A row of version 1 or 2 reads `retaken` `false`; a crate that knows only version 2 refuses a version 3 row by its version.
+
+### The tracked transaction is never its own competitor
+
+No competitor on a state's record, and no id of a `conflicted` word, is the tracked transaction, in any case, on any path. A competitor's proof of it is refused (`CheckError::TxidMismatch`). A node's `conflicted` verdict is read without its id, in `State::on_verdict`, the one place a verdict reaches the record; what is left is the verdict, and one that names nobody else still writes `conflicted`, naming nobody. A stored `conflicted` word is read without it, whatever the row's version; a stored record that holds it is refused (`CompactError::Evidence`). `Verdict::from_arc_body` keeps what the broadcaster said: it yields a hint, which writes no record, and dropping the id there could turn a double spend into an acceptance.
+
+A conflict that names nobody keeps no record, so under the doors nothing a header says returns it: it stands until the transaction's own proof or a node's `rejected`, as one a node named does.
 
 ### What the crate does that the stack's model does not mirror yet
 
@@ -93,7 +113,7 @@ Both machines answer the length rule, the refusal of the tracked txid as its own
 - **The crate's split and resolved split under the door.** The stack's `ChainEvent` has no split. The crate's split meets a `conflicted` word as a fork, and its resolved split as the tip of a marked word at or below a standing competitor, as both meet a `mined` word.
 - **The door's fault.** The Lean's machine answers no error. The crate writes the state and then answers `CheckError::Unavailable(h)` or `CheckError::Headers(e)` for the unanswered standing competitor nearest the front of the record, as its `recheck` does for a `mined` word.
 - **A competitor's length** (`Competitor::tx_len`) and the competitor door's refusal of a proof not built from its bytes: the length section's, ahead of a Lean that holds no length.
-- **Theorem (iv) over the door.** `same_evidence_same_word` is stated of `step`; over the door two states can agree on `view` and hold different records (`sameViewOtherRecord`), so the crate promises that two hosts agree on the word under the door only where they hold the same record.
+- **Theorem (iv) over the door.** `same_evidence_same_word` is stated of `step`; over the door two states can agree on `view` and hold different records (`sameViewOtherRecord`), so the crate promises that two hosts agree on the word under the door only where they hold the same record. `State::retaken` is of the hint tier and may differ between two hosts: one heard the take after its own end of the payment, the other never ended it.
 
 ### What a host must know
 
@@ -103,6 +123,10 @@ Both machines answer the length rule, the refusal of the tracked txid as its own
 - **`Evidence::Competitor` takes what the host has shown.** The hash of the competitor's bytes is the crate's check; that those bytes spend an input of the tracked transaction is the host's, which the crate cannot see. A competitor known only by someone's word is a hint or a node's verdict.
 - **An `Err` from `Tracker::restore` has two meanings**, and a host that overrides `Headers::check` takes over the refusal of a proof that carries no length: the length section says both.
 - **A restore marks a `mined` word suspect and a `conflicted` one not.** A `conflicted` row restores exactly, its record and its stored mark as written. Under the door a host that wants it read against today's headers feeds it `Evidence::Recheck`.
+
+## The pace of a re-offer
+
+`pace::next_act` answers when a host acts again on a payment no proof has settled. It reads no state and moves no word, so nothing here mirrors `lean/Tracker.lean`: its names, meanings and rows are the wallet library's (`tests/vectors/pace/README.md` names the file and the commit). `Params::age_threshold` is apart from it and unchanged.
 
 ## The length of a transaction
 
@@ -130,7 +154,7 @@ A transaction of exactly 64 bytes is never taken as proven by a merkle path (BRC
 | 14 | `CheckError::LengthMismatch { measured: u64, offered: u64 }` `[AHEAD]` | none | new | two lengths for one transaction |
 | 15 | `CheckError::Unmeasured` `[AHEAD]` | none | new | a door that needs a length was offered a proof with none it can read |
 | 16 | `#[non_exhaustive]` on `CheckError` | none | changed | a later release adds a fault without a break |
-| 17 | `State::to_compact`, `State::from_compact`: version 2's last field | none (the compact form is the crate's own) | changed | `0`, or `1` and a varint; a version 1 row reads unmeasured; 64 beside a stored proof is refused |
+| 17 | `State::to_compact`, `State::from_compact`: the length's field, since version 2 | none (the compact form is the crate's own) | changed | `0`, or `1` and a varint; a version 1 row reads unmeasured; 64 beside a stored proof is refused |
 | 18 | `State`'s derived equality `[AHEAD]` | structural equality with `txLen` | changed | a measured state and an unmeasured one are not equal |
 | 19 | `Tracker::restore(&mut self, state: State) -> Result<Option<State>, CheckError>` `[AHEAD]` | none (the tracker's registry is the crate's own) | changed (a break: it answered `Option<State>`) | a measure the tracker holds is carried across the swap; its two fault roads are below |
 
@@ -168,4 +192,4 @@ A measure gained after a proof was taken is the one place the crate meets a leng
 
 ### What the length rule does not close
 
-The rule is about one length. This crate builds no proof from 64 bytes or from a stated length of 64, and a state it measured at 64 bytes takes no proof at all. A rule about one transaction's length does not settle every question of whether a path is a transaction's path, and this page does not claim that it does. Two things this crate does not hold would carry the rest. One is a header source that says how many transactions its block holds, so that the height of a path could be checked: the `Headers` trait carries a root and a tip, and no count. The other is BRC-237's second condition for an anchor, about the steps of a transaction's own path, which this crate does not run. And one limit is of trust, not of the rule: on the stated road the crate takes the host's word for the length, so a host that states a length it did not read from the transaction's bytes has closed nothing.
+The rule is about one length. This crate builds no proof from 64 bytes or from a stated length of 64, and a state it measured at 64 bytes takes no proof at all. A rule about one transaction's length does not settle every question of whether a path is a transaction's path, and this page does not claim that it does. BRC-237's second condition for an anchor, about the steps of a transaction's own path, is run by bsv-rs since its 0.11: a path with such a step is refused where a proof is built from it or read back from a stored row, and the crate answers `CheckError::InvalidProof`. One thing this crate does not hold would carry the rest: a header source that says how many transactions its block holds, so that the height of a path could be checked. The `Headers` trait carries a root and a tip, and no count. And one limit is of trust, not of the rule: on the stated road the crate takes the host's word for the length, so a host that states a length it did not read from the transaction's bytes has closed nothing.

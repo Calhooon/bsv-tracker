@@ -154,18 +154,27 @@ A checked competitor's proof writes `conflicted`, puts the competitor on the
 record of the conflict (`State::rivals()`, with its proof and its own
 length) and keeps the word held when the conflict began (`State::prior()`);
 a node's `conflicted` verdict puts its competitors on the record with no
-proof. With `Params::recheck_conflicted` off, the default, `conflicted` is a
+proof. With `Params::doors` off, the default, `conflicted` is a
 latch: it leaves only by the transaction's own checked proof or a node's
-`rejected`. With it on (`Params::new(..).with_recheck_conflicted(true)`), a
+`rejected`. With it on (`Params::new(..).with_doors(true)`), a
 reorg at or below a standing competitor's height, an invalidation of the
 header one was checked against, a tip or a resolved split once a fork or a
 split marked the word, and an executed `Evidence::Recheck` read the host's
 header at each standing competitor's height; when every competitor's root is gone the word returns to the prior
 word (`seen` as `announced`) with `Reask::CompetitorGone`, which asks the
 host to fetch the transaction's proof and the named competitors' again. A
-competitor a node named has no root to lose and never leaves this way. A
-host turns the door on only when its own rules lock back a coin it released
-while the payment read `conflicted`.
+competitor a node named has no root to lose and never leaves this way.
+
+The same switch opens a second door. A payment the host ended
+(`abandoned`), presented again and taken by a broadcaster (`Accepted`,
+`Seen`, a courier's `MempoolPresent`), is `announced` or `seen` again, and
+`State::retaken()` says so from then on. No other hint and no hand-over
+brings it back. `Params::doors` lists what a host owes before it turns the
+doors on: above all, it locks again, in the same write, the coins it
+released while the payment read `conflicted` or `abandoned`.
+
+`pace::next_act` answers when a host offers an unsettled payment again,
+reads its status or ends its hold: one function that reads no clock.
 
 ```rust
 use std::collections::BTreeMap;
@@ -186,7 +195,7 @@ impl Headers for Verified {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let latch = Params::new(60, 1);
-    let door = Params::new(60, 1).with_recheck_conflicted(true);
+    let door = Params::new(60, 1).with_doors(true);
     let mut headers = Verified(BTreeMap::new());
     let hand = |instance: &str, at| Input::Host(HostAction::HandOver { instance: instance.into(), at });
 
