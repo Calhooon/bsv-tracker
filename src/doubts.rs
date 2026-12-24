@@ -380,10 +380,10 @@ fn low_tip(tips: &[SplitTip]) -> Option<Height> {
 
 /// The key of a split row: its `key` with the `split:` prefix taken off, the
 /// common ancestor's hash, in lower case. A key without the prefix is read
-/// whole. The decoder accepts a hash in either case and a key is compared as
-/// text, so the key is lower-cased where it is read from the wire: a `split`
-/// row and its `splitResolved` row name one key in whatever case each is
-/// sent.
+/// whole. A key is compared as text and an event a host builds by hand may
+/// hold it in upper case (the decoder lowercases it), so it is lower-cased
+/// here: a `split` row and its `splitResolved` row name one key in whatever
+/// case each is written.
 fn split_key(key: &str) -> String {
     key.strip_prefix("split:")
         .unwrap_or(key)
