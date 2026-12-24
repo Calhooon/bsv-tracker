@@ -1227,7 +1227,7 @@ impl State {
         let height = mined.height();
         let answer = headers.header_at(height);
         match answer {
-            Ok(Some(header)) if header.merkle_root == mined.checked().root() => {
+            Ok(Some(header)) if header.carries(mined.checked().root()) => {
                 self.suspect = false;
                 self.reask = None;
             }
@@ -1384,7 +1384,7 @@ impl State {
             let height = checked.height();
             match headers.header_at(height) {
                 Ok(Some(header)) => {
-                    if header.merkle_root != checked.root() {
+                    if !header.carries(checked.root()) {
                         rival.gone = true;
                     }
                 }
@@ -1432,15 +1432,20 @@ impl State {
     }
 
     /// `Tracker.rivalCheckedAgainst`: a standing competitor whose proof was
-    /// checked against the header `block_hash`.
+    /// checked against the header `block_hash`, in either case: the record
+    /// holds the hash in lower case and a host may build the event by hand.
     fn rival_checked_against(&self, block_hash: &str) -> bool {
-        self.rivals
-            .iter()
-            .any(|r| r.standing() && r.checked().is_some_and(|c| c.header().hash == block_hash))
+        self.rivals.iter().any(|r| {
+            r.standing()
+                && r.checked()
+                    .is_some_and(|c| c.header().hash.eq_ignore_ascii_case(block_hash))
+        })
     }
 
+    /// A `Mined` word whose proof was checked against the header
+    /// `block_hash`, in either case.
     fn checked_against(&self, block_hash: &str) -> bool {
-        matches!(&self.word, Word::Mined(m) if m.checked().header().hash == block_hash)
+        matches!(&self.word, Word::Mined(m) if m.checked().header().hash.eq_ignore_ascii_case(block_hash))
     }
 
     /// `Tracker.onVerdict`: a `Mined` word re-asks its proof. Else

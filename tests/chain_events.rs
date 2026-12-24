@@ -540,28 +540,197 @@ fn a_hash_in_another_case_is_the_same_hash_and_never_a_second_tip() {
     rejects_shape(&key);
 }
 
-/// An invalidation finds the word checked against its block whatever case the
-/// host's headers and the feed write the block's hash in.
-#[test]
-fn an_invalidation_finds_its_block_in_any_case() {
+/// The block of an invalidation in every pair of cases: as the host's headers
+/// write its hash, and as an event does, decoded from the feed and built by
+/// hand (which no decoder lowercases).
+fn invalidations_in_any_case() -> Vec<(String, ChainEvent)> {
     let block = "ab".repeat(32);
+    let mut out = vec![];
     for held in [block.clone(), block.to_ascii_uppercase()] {
         for fed in [block.clone(), block.to_ascii_uppercase()] {
-            let txid = hash(1);
-            let p = proof(&txid, 10, 2);
-            let mut h = TestHeaders::default();
-            h.insert(&p, 10);
-            h.headers.get_mut(&10).unwrap().hash.clone_from(&held);
-            let mut t = Tracker::new(params());
-            t.track(&txid);
-            t.apply(&txid, &h, Input::Evidence(Evidence::Proof(p)))
-                .unwrap();
-            mined(t.get(&txid).unwrap(), 10);
-            h.move_root(10, 11);
             let row = json!({"v": 1, "kind": "invalidated", "blockHash": fed});
-            let event = decode_envelope(row.to_string().as_bytes()).unwrap();
-            assert_eq!(t.on_chain(&h, event).len(), 1, "{held} {fed}");
-            assert_eq!(t.get(&txid).unwrap().word(), &Word::Stale);
+            let decoded = decode_envelope(row.to_string().as_bytes()).unwrap();
+            out.push((held.clone(), decoded));
+            out.push((held.clone(), ChainEvent::Invalidated { block_hash: fed }));
         }
+    }
+    out
+}
+
+/// An invalidation finds the word checked against its block whatever case the
+/// host's headers and the event write the block's hash in: by the tracker's
+/// index, and by a state stepped alone.
+#[test]
+fn an_invalidation_finds_its_block_in_any_case() {
+    for (held, event) in invalidations_in_any_case() {
+        let txid = hash(1);
+        let p = proof(&txid, 10, 2);
+        let mut h = TestHeaders::default();
+        h.insert(&p, 10);
+        h.headers.get_mut(&10).unwrap().hash.clone_from(&held);
+        let mut t = Tracker::new(params());
+        t.apply(&txid, &h, Input::Evidence(Evidence::Proof(p)))
+            .unwrap();
+        let mut alone = t.get(&txid).unwrap().clone();
+        mined(&alone, 10);
+        h.move_root(10, 11);
+        step(
+            &mut alone,
+            &h,
+            Input::Evidence(Evidence::Chain(event.clone())),
+        );
+        assert_eq!(alone.word(), &Word::Stale, "alone: {held} {event:?}");
+        let updates = t.on_chain(&h, event.clone());
+        assert_eq!(updates.len(), 1, "tracker: {held} {event:?}");
+        assert_eq!(t.get(&txid).unwrap().word(), &Word::Stale);
+    }
+}
+
+/// The same for a competitor's block under the recheck of `conflicted`.
+#[test]
+fn an_invalidation_finds_a_competitors_block_in_any_case() {
+    let door = params().with_recheck_conflicted(true);
+    for (held, event) in invalidations_in_any_case() {
+        let txid = hash(1);
+        let rival = competitor(7, 10, 2);
+        let mut h = TestHeaders::default();
+        h.insert(&rival, 10);
+        h.headers.get_mut(&10).unwrap().hash.clone_from(&held);
+        let mut t = Tracker::new(door.clone());
+        t.apply(&txid, &h, Input::Evidence(Evidence::Competitor(rival)))
+            .unwrap();
+        let mut alone = t.get(&txid).unwrap().clone();
+        assert!(matches!(alone.word(), Word::Conflicted { .. }));
+        h.move_root(10, 11);
+        alone
+            .step(&door, &h, Input::Evidence(Evidence::Chain(event.clone())))
+            .unwrap();
+        assert_eq!(alone.word(), &Word::Unknown, "alone: {held} {event:?}");
+        let updates = t.on_chain(&h, event.clone());
+        assert_eq!(updates.len(), 1, "tracker: {held} {event:?}");
+        assert_eq!(t.get(&txid).unwrap().word(), &Word::Unknown);
+    }
+}
+
+/// The header at `height` with its root in upper case: the same block, as a
+/// host's other header source may write it.
+fn upper_root(h: &mut TestHeaders, height: u32) {
+    let root = &mut h.headers.get_mut(&height).unwrap().merkle_root;
+    let upper = root.to_ascii_uppercase();
+    assert_ne!(*root, upper);
+    *root = upper;
+}
+
+/// A proof checks against a header whose root is in upper case, and the
+/// record keeps the root in lower case, so its row restores.
+#[test]
+fn a_proof_checks_against_a_root_in_any_case() {
+    let txid = hash(1);
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    upper_root(&mut h, 10);
+    let root = p.root().unwrap();
+    assert_eq!(h.check(p.clone()).unwrap().header().merkle_root, root);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    mined(&s, 10);
+    mined(&State::from_compact(&s.to_compact()).unwrap(), 10);
+}
+
+/// A recheck that reads the same root in upper case leaves the word `mined`.
+#[test]
+fn a_recheck_reads_a_root_in_any_case() {
+    let txid = hash(1);
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    upper_root(&mut h, 10);
+    step(&mut s, &h, Input::Evidence(Evidence::Recheck));
+    mined(&s, 10);
+}
+
+/// A competitor whose root the headers still carry, in upper case, is not
+/// gone: the word stays `conflicted`.
+#[test]
+fn a_competitor_whose_root_is_in_another_case_still_stands() {
+    let door = params().with_recheck_conflicted(true);
+    let rival = competitor(7, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&rival, 10);
+    let mut s = State::new(hash(1));
+    s.step(&door, &h, Input::Evidence(Evidence::Competitor(rival)))
+        .unwrap();
+    upper_root(&mut h, 10);
+    s.step(&door, &h, Input::Evidence(Evidence::Recheck))
+        .unwrap();
+    assert!(matches!(s.word(), Word::Conflicted { .. }), "{s:?}");
+    assert!(s.rivals()[0].standing());
+}
+
+/// The spend guard passes a word whose root the headers carry in upper case.
+#[test]
+fn the_spend_guard_reads_a_root_in_any_case() {
+    let txid = hash(1);
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    upper_root(&mut h, 10);
+    let ds = doubts::Doubts::cold(10);
+    assert_eq!(
+        doubts::spendable_eff(&params(), &h, &ds, None, &s),
+        Ok(true)
+    );
+}
+
+/// The builder's test passes a path whose root the headers carry in upper
+/// case.
+#[test]
+fn the_builders_test_reads_a_root_in_any_case() {
+    let p = proof(&hash(1), 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    h.tip = 11;
+    upper_root(&mut h, 10);
+    let ds = doubts::Doubts::cold(11);
+    assert_eq!(doubts::may_enter(&h, &ds, &p), Ok(true));
+}
+
+/// A split a host builds by hand with its whole key in upper case, the prefix
+/// too, is closed by the feed's `splitResolved` row, and the other way about.
+#[test]
+fn a_split_key_built_by_hand_closes_in_any_case() {
+    let upper = |event: ChainEvent| match event {
+        ChainEvent::Split {
+            key,
+            fork_height,
+            tips,
+        } => ChainEvent::Split {
+            key: key.to_ascii_uppercase(),
+            fork_height,
+            tips,
+        },
+        ChainEvent::SplitResolved { key, fork_height } => ChainEvent::SplitResolved {
+            key: key.to_ascii_uppercase(),
+            fork_height,
+        },
+        other => other,
+    };
+    let open = decode_envelope(include_bytes!("vectors/chain_events/split.json")).unwrap();
+    let close =
+        decode_envelope(include_bytes!("vectors/chain_events/split_resolved.json")).unwrap();
+    let cold = doubts::Doubts::cold(1);
+    for (open, close) in [
+        (open.clone(), close.clone()),
+        (upper(open.clone()), close.clone()),
+        (open, upper(close)),
+    ] {
+        let held = doubts::raw(&open, &cold);
+        assert_eq!(held.splits().len(), 1);
+        assert!(doubts::raw(&close, &held).splits().is_empty(), "{open:?}");
     }
 }

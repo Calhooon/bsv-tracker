@@ -382,12 +382,16 @@ fn low_tip(tips: &[SplitTip]) -> Option<Height> {
 /// common ancestor's hash, in lower case. A key without the prefix is read
 /// whole. A key is compared as text and an event a host builds by hand may
 /// hold it in upper case (the decoder lowercases it), so it is lower-cased
-/// here: a `split` row and its `splitResolved` row name one key in whatever
-/// case each is written.
+/// here, before the prefix is taken off: a `split` row and its
+/// `splitResolved` row name one key in whatever case each is written, the
+/// prefix's too (the decoder refuses such a prefix, a hand-built event may
+/// carry it).
 fn split_key(key: &str) -> String {
-    key.strip_prefix("split:")
-        .unwrap_or(key)
-        .to_ascii_lowercase()
+    let key = key.to_ascii_lowercase();
+    match key.strip_prefix("split:") {
+        Some(hash) => hash.to_owned(),
+        None => key,
+    }
 }
 
 /// The Lean's `isOpen`: an entry of the open splits carries the key.
@@ -748,7 +752,7 @@ fn still_confirmed<H: Headers + ?Sized>(headers: &H, state: &State) -> Result<bo
     let header = headers
         .header_at(mined.height())
         .map_err(CheckError::Headers)?;
-    Ok(header.is_some_and(|header| header.merkle_root == mined.checked().root()))
+    Ok(header.is_some_and(|header| header.carries(mined.checked().root())))
 }
 
 /// The Lean's `Tracker.rootChecks`: the header at a proof's height carries
@@ -758,7 +762,7 @@ fn root_checks<H: Headers + ?Sized>(headers: &H, proof: &Proof) -> Result<bool, 
     let header = headers
         .header_at(proof.height())
         .map_err(CheckError::Headers)?;
-    Ok(header.is_some_and(|header| header.merkle_root == root))
+    Ok(header.is_some_and(|header| header.carries(&root)))
 }
 
 /// The guard's shape, shared by [`spendable_eff`] and [`spendable_c`]: the

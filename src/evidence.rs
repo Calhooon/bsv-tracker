@@ -11,17 +11,26 @@ pub struct Header {
     /// The block's display order hash. The record a check keeps holds it in
     /// lower case, as a decoded event names a block.
     pub hash: Hash,
-    /// The header's display order merkle root.
+    /// The header's display order merkle root. It is compared with a proof's
+    /// root in either case, and a record keeps it in lower case.
     pub merkle_root: Hash,
 }
 impl Header {
-    /// The header as a record keeps it: its hash in lower case, so an
-    /// invalidation finds it whatever case the host's headers are written in.
+    /// The header as a record keeps it: its hash and root in lower case, so
+    /// an invalidation finds it whatever case the host's headers are written
+    /// in, and the stored row holds the one text [`CheckedProof::restored`]
+    /// reads.
     fn recorded(self) -> Self {
         Self {
             hash: self.hash.to_ascii_lowercase(),
-            ..self
+            merkle_root: self.merkle_root.to_ascii_lowercase(),
         }
+    }
+    /// Whether this header, as the host wrote it, carries `root`: one root is
+    /// one root in either case. Every read of a host's header against a
+    /// proof's root asks this, never `==`.
+    pub(crate) fn carries(&self, root: &str) -> bool {
+        self.merkle_root.eq_ignore_ascii_case(root)
     }
 }
 
@@ -472,7 +481,7 @@ fn checked<H: Headers + ?Sized>(headers: &H, proof: Proof) -> Result<CheckedProo
     if tip < height {
         return Err(CheckError::Unavailable(height));
     }
-    if header.merkle_root != root {
+    if !header.carries(&root) {
         return Err(CheckError::RootMismatch(height));
     }
     Ok(CheckedProof {
