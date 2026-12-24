@@ -22,13 +22,13 @@ fn go(p: &Params, trail: &mut Vec<State>, s: &mut State, h: &TestHeaders, i: Inp
 }
 
 /// The scenario under the latch and under the machine with the door
-/// (`Params::recheck_conflicted`, for #47): no step of it meets a
+/// (`Params::doors`, for #47): no step of it meets a
 /// `conflicted` word, so the Lean's `stepRecheck_eq_step` says the two give
 /// the same states, step by step.
 fn both_machines(scenario: fn(&Params, &mut Vec<State>)) {
     let (mut latch, mut door) = (vec![], vec![]);
     scenario(&params(), &mut latch);
-    scenario(&params().with_recheck_conflicted(true), &mut door);
+    scenario(&params().with_doors(true), &mut door);
     assert!(!latch.is_empty());
     assert!(latch
         .iter()
@@ -388,7 +388,8 @@ fn contract_4_served_proof_tracker_projection() {
 /// so the abort that races the post is refused and the take that answers it
 /// reads `announced`. Without the hand-over (the machine before #56) the same
 /// abort and take ended `abandoned` for good:
-/// `build`, `abandon`, a take: `abandoned`.
+/// `build`, `abandon`, a take: `abandoned`. With the doors on, that late take
+/// is heard: `announced`, and the state says it was retaken.
 #[test]
 fn abort_during_a_post_in_flight_is_refused() {
     let h = TestHeaders::default();
@@ -417,10 +418,12 @@ fn abort_during_a_post_in_flight_is_refused() {
     let mut old = State::new(hash(1));
     step(&mut old, &h, Input::Host(HostAction::Build));
     step(&mut old, &h, Input::Host(HostAction::Abandon));
-    step(
-        &mut old,
-        &h,
-        Input::Hint(Hint::new("arc", HintStatus::Accepted, 3)),
-    );
+    let mut door = old.clone();
+    let late = Input::Hint(Hint::new("arc", HintStatus::Accepted, 3));
+    step(&mut old, &h, late.clone());
     assert_eq!(old.word(), &Word::Abandoned);
+    assert!(!old.retaken());
+    door.step(&params().with_doors(true), &h, late).unwrap();
+    assert_eq!(door.word(), &Word::Announced);
+    assert!(door.retaken());
 }

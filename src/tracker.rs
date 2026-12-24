@@ -18,7 +18,7 @@ pub struct ChainUpdate {
 /// A host's tracked transactions, with indexes for targeted chain events.
 /// Hints, ages and spend attempts name one transaction. A tip uses only the
 /// suspect set; reorgs, forks and splits use only the relevant mined height
-/// range, and under [`Params::recheck_conflicted`] the range of the
+/// range, and under [`Params::doors`] the range of the
 /// `conflicted` words' standing competitors too.
 #[derive(Clone, Debug)]
 pub struct Tracker {
@@ -273,7 +273,7 @@ impl Tracker {
     /// comes back with [`Reask::Reorg`]; a host fetches proofs for those
     /// alone, a few a pass, the pacing being the host's.
     ///
-    /// Under [`Params::recheck_conflicted`] the selection also names, after
+    /// Under [`Params::doors`] the selection also names, after
     /// the `mined` words and with no txid twice, the `conflicted` words with
     /// a standing competitor at or above a reorg's, a fork's or a split's
     /// height, and those whose standing competitor was checked against an
@@ -304,7 +304,7 @@ impl Tracker {
             ChainEvent::Tip { .. } => self.suspect.iter().cloned().collect(),
             ChainEvent::Frozen { .. } | ChainEvent::TipAge { .. } => vec![],
         };
-        if self.params.recheck_conflicted {
+        if self.params.doors {
             let conflicted: BTreeSet<TxId> = match &event {
                 ChainEvent::Fork { height, .. }
                 | ChainEvent::Reorg {

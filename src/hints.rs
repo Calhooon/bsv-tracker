@@ -119,6 +119,19 @@ impl HintStatus {
             Self::MempoolPresent { .. } => "mempool_present",
         }
     }
+    /// `Tracker.HintStatus.isTake`: a broadcaster or a courier holds the
+    /// transaction. A claimed block is not a take: it moves no word.
+    pub(crate) fn is_take(&self) -> bool {
+        match self {
+            Self::Accepted | Self::Seen | Self::MempoolPresent { .. } => true,
+            Self::Mined { .. }
+            | Self::StaleBlock
+            | Self::Rejected { .. }
+            | Self::DoubleSpend { .. }
+            | Self::OrphanMempool
+            | Self::Unknown => false,
+        }
+    }
 }
 /// An observed hint, carrying its source and host supplied time.
 #[derive(Clone, Debug, PartialEq, Eq)]

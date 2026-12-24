@@ -105,7 +105,7 @@ fn input(h: &mut TestHeaders, subject: &Subject, code: u8, height: u32, n: u64) 
 /// constructor at a length that agrees or not, and the measure act at random
 /// places (GHSA-jjhc-7hvh-c3hm, BRC-237); and, for #47, the door at random
 /// places: the block of the newest standing competitor replaced and the
-/// reorg at its height fed under `Params::recheck_conflicted`, so the record
+/// reorg at its height fed under `Params::doors`, so the record
 /// holds marks and the word returns; each step of the trace under the latch
 /// or the door (a bit of the hint byte picks), and a competitor's proof one
 /// of two competitors', built from its bytes.
@@ -125,7 +125,7 @@ fn build(kind: u8, trace: Vec<(u8, u32, u64, u8)>) -> State {
     let mut h = TestHeaders::default();
     for (code, height, n, hint) in trace {
         let i = input(&mut h, &subject, code, height, n);
-        let machine = params().with_recheck_conflicted(hint & 0x40 != 0);
+        let machine = params().with_doors(hint & 0x40 != 0);
         let _ = s.step(&machine, &h, i);
         if hint % 3 == 0 {
             let _ = s.step(&params(), &h, Input::Hint(status(hint, height, n)));
@@ -142,7 +142,7 @@ fn build(kind: u8, trace: Vec<(u8, u32, u64, u8)>) -> State {
                 .map(CheckedProof::height);
             if let Some(at) = newest {
                 h.move_root(at, n);
-                let door = params().with_recheck_conflicted(true);
+                let door = params().with_doors(true);
                 let _ = s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(at))));
             }
         }
@@ -303,7 +303,7 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
             let mut h = TestHeaders::default();
             word_and_record_agree(&s, untouched.as_ref())?;
             for (code, height, n, hint) in trace {
-                let machine = params().with_recheck_conflicted(hint & 0x80 != 0);
+                let machine = params().with_doors(hint & 0x80 != 0);
                 let empty_before = s.rivals().is_empty() && untouched.is_some();
                 let i = input(&mut h, &subject, code, height, n);
                 // Read before the step, so that a return by this very step
@@ -340,7 +340,7 @@ fn a_conflicted_word_and_its_record_name_the_same_competitors() {
                         .map(CheckedProof::height);
                     if let Some(at) = newest {
                         h.move_root(at, n);
-                        let door = params().with_recheck_conflicted(true);
+                        let door = params().with_doors(true);
                         let was_conflicted = matches!(s.word(), Word::Conflicted { .. });
                         let _ = s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(at))));
                         if from_row
@@ -413,11 +413,11 @@ fn every_proper_prefix_is_truncated_and_a_suffix_is_trailing() {
     let mut long = bytes.clone();
     long.push(0);
     assert_eq!(State::from_compact(&long), Err(CompactError::TrailingBytes));
-    let mut v3 = bytes;
-    v3[0] = 3;
+    let mut v4 = bytes;
+    v4[0] = 4;
     assert_eq!(
-        State::from_compact(&v3),
-        Err(CompactError::UnknownVersion(3))
+        State::from_compact(&v4),
+        Err(CompactError::UnknownVersion(4))
     );
 }
 
@@ -474,10 +474,11 @@ fn bytes_that_forge_a_mined_word_are_refused() {
         Err(CompactError::Malformed("word tag"))
     );
     let mut fresh = State::new(&txid).to_compact();
-    // Version 2: the hints, the last hint time and the re-ask, then the
-    // instances, the competitors, the prior word and the measured length.
-    let hints_at = fresh.len() - 7;
-    assert_eq!(&fresh[hints_at..], &[0, 0, 0, 0, 0, 0, 0]);
+    // Version 3: the hints, the last hint time and the re-ask, then the
+    // instances, the competitors, the prior word, the measured length and
+    // the mark.
+    let hints_at = fresh.len() - 8;
+    assert_eq!(&fresh[hints_at..], &[0, 0, 0, 0, 0, 0, 0, 0]);
     fresh.splice(hints_at..hints_at + 1, [0x80, 0x00]);
     assert_eq!(
         State::from_compact(&fresh),
@@ -600,8 +601,8 @@ fn a_stored_competitor_that_is_the_tracked_transaction_is_refused_in_any_case() 
     );
     let bytes = s.to_compact();
     // The record's one competitor, `00 id` then `00 00 00`, before the prior
-    // word `01 00` and no measured length `00`.
-    let at = bytes.len() - 39;
+    // word `01 00`, no measured length `00` and no mark `00`.
+    let at = bytes.len() - 40;
     assert_eq!(bytes[at], 0);
     assert_eq!(&bytes[at + 1..at + 33], hex_bytes(&hash(9)));
     let naming = |id: Vec<u8>| {
@@ -686,9 +687,10 @@ fn version_2_refusals() {
     assert_eq!(State::from_compact(&bytes).unwrap(), s);
     // version, txid (34 bytes), word tag 9 handed, evidence 0, suspect 0,
     // hints 0, last hint 0, re-ask 1 and tag 7, two instances ("a" at 5,
-    // "b" at 6), no competitor, no prior word, no measured length.
+    // "b" at 6), no competitor, no prior word, no measured length, not
+    // retaken.
     assert_eq!(bytes[34], 9);
-    let tail = [0, 0, 0, 0, 1, 7, 2, 1, b'a', 5, 1, b'b', 6, 0, 0, 0];
+    let tail = [0, 0, 0, 0, 1, 7, 2, 1, b'a', 5, 1, b'b', 6, 0, 0, 0, 0];
     assert_eq!(&bytes[35..], &tail);
     let malformed = |b: &[u8], why| {
         assert_eq!(State::from_compact(b), Err(CompactError::Malformed(why)));
@@ -700,20 +702,20 @@ fn version_2_refusals() {
     v1.extend_from_slice(&[0, 0, 0, 0, 0]);
     malformed(&v1, "word tag");
     let mut v1 = State::new(&txid).to_compact();
-    v1.truncate(v1.len() - 5);
+    v1.truncate(v1.len() - 6);
     v1[0] = 1;
     v1.extend_from_slice(&[1, 7]);
     malformed(&v1, "re-ask tag");
     // Nor re-ask tag 8, which version 2 reads (for #47).
     let mut v1 = State::new(&txid).to_compact();
-    v1.truncate(v1.len() - 5);
+    v1.truncate(v1.len() - 6);
     v1[0] = 1;
     v1.extend_from_slice(&[1, 8, 0]);
     malformed(&v1, "re-ask tag");
 
     // A handed word with no instance.
     let mut none = bytes[..41].to_vec();
-    none.extend_from_slice(&[0, 0, 0, 0]);
+    none.extend_from_slice(&[0, 0, 0, 0, 0]);
     malformed(&none, "handed word with no instance");
     // An instance named twice.
     let mut twice = bytes.clone();
@@ -758,7 +760,7 @@ fn conflicted_from_handed_keeps_its_instances_through_the_bytes() {
     assert_eq!(State::from_compact(&s.to_compact()).unwrap(), s);
 }
 
-/// The measured length, version 2's last field: `0`, or `1` and a varint. A
+/// The measured length, before the closing mark: `0`, or `1` and a varint. A
 /// transaction of exactly 64 bytes is never taken as proven by a merkle path,
 /// so that length beside a stored proof is refused.
 #[test]
@@ -766,14 +768,15 @@ fn tx_length_field() {
     let txid = hash(1);
     let fresh = State::new(&txid).to_compact();
     let with = |row: &[u8], field: &[u8]| {
-        let mut bytes = row[..row.len() - 1].to_vec();
+        let mut bytes = row[..row.len() - 2].to_vec();
         bytes.extend_from_slice(field);
+        bytes.push(0);
         bytes
     };
     let read = |bytes: &[u8]| State::from_compact(bytes).map(|s| s.tx_len());
 
     // `00`: the host never handed the bytes.
-    assert_eq!(fresh.last(), Some(&0));
+    assert_eq!(fresh[fresh.len() - 2..], [0, 0]);
     assert_eq!(read(&fresh), Ok(None));
     // `01` and a varint: a measure, written back as it was read.
     for (field, len) in [
@@ -824,7 +827,7 @@ fn tx_length_field() {
         read(&with(&fresh, &[1, 0x80, 0x00])),
         Err(CompactError::Malformed("varint not shortest"))
     );
-    // Version 2 bytes without the field, or with its flag alone.
+    // Bytes without the field, or with its flag alone.
     assert_eq!(read(&with(&fresh, &[])), Err(CompactError::Truncated));
     assert_eq!(read(&with(&fresh, &[1])), Err(CompactError::Truncated));
     assert_eq!(
@@ -833,7 +836,7 @@ fn tx_length_field() {
     );
 
     // A version 1 row has no such field and reads unmeasured.
-    let mut v1 = fresh[..fresh.len() - 4].to_vec();
+    let mut v1 = fresh[..fresh.len() - 5].to_vec();
     v1[0] = 1;
     assert_eq!(read(&v1), Ok(None));
 }
@@ -881,8 +884,8 @@ fn a_state_with_a_record_round_trips() {
     let (s, bytes, at) = with_a_checked_competitor();
     // The length of 191 (`01 bf 01`), then the checked proof.
     assert_eq!(&bytes[at + 33..at + 37], &[1, 0xbf, 1, 1]);
-    // The mark, the prior word `unknown` and no measured length.
-    assert_eq!(&bytes[bytes.len() - 4..], &[0, 1, 0, 0]);
+    // The mark, the prior word `unknown`, no measured length, not retaken.
+    assert_eq!(&bytes[bytes.len() - 5..], &[0, 1, 0, 0, 0]);
     let restored = State::from_compact(&bytes).unwrap();
     assert_eq!(restored, s);
     assert!(!restored.suspect());
@@ -893,7 +896,7 @@ fn a_state_with_a_record_round_trips() {
     let x = competitor(2, 10, 3);
     let mut h = TestHeaders::default();
     h.insert(&x, 10);
-    let door = params().with_recheck_conflicted(true);
+    let door = params().with_doors(true);
     let mut r = State::new(hash(1));
     step(&mut r, &h, Input::Host(HostAction::Build));
     r.step(
@@ -910,7 +913,7 @@ fn a_state_with_a_record_round_trips() {
     let named = State::from_compact(&r.to_compact()).unwrap();
     assert_eq!(named, r);
     // Only the named competitor stands, so the word never returns; a
-    // version 2 row keeps that across the bytes.
+    // stored row keeps that across the bytes.
     h.move_root(10, 300);
     r.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(10))))
         .unwrap();
@@ -982,7 +985,7 @@ fn the_record_and_the_prior_word_refusals() {
         "a length of 64",
     );
     // A record that does not hold together: its root changed.
-    let gone_at = bytes.len() - 4;
+    let gone_at = bytes.len() - 5;
     let mut root = bytes.clone();
     root[gone_at - 2] ^= 1;
     assert!(
@@ -1006,8 +1009,8 @@ fn the_record_and_the_prior_word_refusals() {
         })),
     );
     let named = v.to_compact();
-    let tail = named.len() - 6;
-    assert_eq!(&named[tail..], &[0, 0, 0, 1, 0, 0]);
+    let tail = named.len() - 7;
+    assert_eq!(&named[tail..], &[0, 0, 0, 1, 0, 0, 0]);
     let mut with_len = named.clone();
     with_len.splice(tail..tail + 1, [1, 5]);
     refused(
@@ -1024,7 +1027,7 @@ fn the_record_and_the_prior_word_refusals() {
     );
 
     // The prior word: never `mined` (tag 4) and never `conflicted` (tag 7).
-    let prior = named.len() - 3;
+    let prior = named.len() - 4;
     for word in [vec![4u8], vec![7, 0]] {
         let mut b = named.clone();
         b.splice(prior..prior + 2, [1].into_iter().chain(word));

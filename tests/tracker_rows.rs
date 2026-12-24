@@ -3,9 +3,10 @@
 //! `source` names the commit and the namespaces), replayed through the crate's
 //! public items. No row is a journal row.
 //!
-//! A row names its group (the word `handed`, the record and the door, the
-//! leaf rows, or the crate's own), the machine it runs under (`step`, the
-//! latch, or `recheck`, the machine with the door), a start, a trace of
+//! A row names its group (the word `handed`, the record and the conflict's
+//! door, the leaf rows, the crate's own, the take's door, or the verdict that
+//! names its subject), the machine it runs under (`step`, the
+//! latch, or `recheck`, the machine with the doors), a start, a trace of
 //! inputs each under named headers and through a named machine, and what the
 //! `#guard` asserts of the state after the last input. The tracked
 //! transaction is a txid nobody has bytes for, so its own proof is stated
@@ -45,6 +46,14 @@ const UNSPELLABLE: [(&str, &str); 1] = [(
      (Evidence::Competitor(Proof)), so a proof of another leaf cannot be offered for C",
 )];
 
+/// The rows of the latch `stepRecheck_eq_step` does not cover, by name: a
+/// conflict that meets a reorg, and the two takes on an `abandoned` word.
+const UNCOVERED: [&str; 3] = [
+    "w4_abort_during_a_post.3",
+    "returned.5",
+    "endedThenPresentedAgain.11",
+];
+
 /// The sibling every proof of the file is built with, but the two of a root
 /// two leaves share: one level, so a proof's root is fixed by its txid and
 /// its height.
@@ -60,7 +69,7 @@ fn machine(name: &str, params: &str) -> Params {
     };
     match name {
         "step" => p,
-        "recheck" => p.with_recheck_conflicted(true),
+        "recheck" => p.with_doors(true),
         other => panic!("a machine this test does not know: {other}"),
     }
 }
@@ -484,7 +493,7 @@ impl Headers for Counting<'_> {
 }
 
 /// How a replay runs a row: each input through the machine the file names,
-/// or every input through the door (`Door`), where the Lean's
+/// or every input through the doors (`Door`), where the Lean's
 /// `stepRecheck_eq_step` states the two machines agree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -497,7 +506,8 @@ enum Ran {
     /// The state, and the crate's errors along the trace.
     State(Box<State>, Vec<String>),
     /// Under `Mode::Door`, a step outside `stepRecheck_eq_step`'s premise:
-    /// a `conflicted` word met a chain event or a recheck.
+    /// a `conflicted` word met a chain event or a recheck, or an `abandoned`
+    /// one a take.
     Uncovered(String),
 }
 
@@ -525,11 +535,22 @@ impl Ctx<'_> {
                 Mode::Door => {
                     let door_takes =
                         matches!(i, Input::Evidence(Evidence::Chain(_) | Evidence::Recheck));
-                    if matches!(s.word(), Word::Conflicted { .. }) && door_takes {
-                        return Ok(Ran::Uncovered(format!(
-                            "a conflicted word meets {}",
-                            step[1]
-                        )));
+                    let take = matches!(
+                        &i,
+                        Input::Hint(Hint {
+                            status: HintStatus::Accepted
+                                | HintStatus::Seen
+                                | HintStatus::MempoolPresent { .. },
+                            ..
+                        })
+                    );
+                    let met = match s.word() {
+                        Word::Conflicted { .. } if door_takes => Some("a conflicted"),
+                        Word::Abandoned if take => Some("an abandoned"),
+                        _ => None,
+                    };
+                    if let Some(met) = met {
+                        return Ok(Ran::Uncovered(format!("{met} word meets {}", step[1])));
                     }
                     machine("recheck", self.params)
                 }
@@ -578,6 +599,17 @@ impl Ctx<'_> {
                 w => s.prior() == Some(&word(names, w)),
             },
             "suspect" => s.suspect() == want.as_bool().unwrap(),
+            "retaken" => s.retaken() == want.as_bool().unwrap(),
+            "last_hint_at" => s.last_hint_at() == want.as_u64(),
+            "hints" => {
+                let list: Vec<Hint> = want
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| hint_of(names, h.as_array().unwrap()))
+                    .collect();
+                s.hints() == list.as_slice()
+            }
             "rivals_gone" => {
                 let marks: Vec<bool> = s.rivals().iter().map(Competitor::gone).collect();
                 let want: Vec<bool> = want
@@ -632,6 +664,7 @@ impl Ctx<'_> {
                         && s.rivals() == t.rivals()
                         && s.prior() == t.prior()
                         && s.tx_len() == t.tx_len()
+                        && s.retaken() == t.retaken()
                 }
                 None => return Ok(false),
             },
@@ -745,6 +778,9 @@ fn replay(groups: &[&str], mode: Mode) -> Tally {
         }
     }
     if mode == Mode::AsWritten {
+        // The rows that ran, against the file's own counts, group by group
+        // and in sum.
+        let mut stated: BTreeMap<String, usize> = BTreeMap::new();
         for group in groups {
             let want: BTreeMap<String, usize> =
                 serde_json::from_value(file["counts"][group].clone()).unwrap();
@@ -755,9 +791,21 @@ fn replay(groups: &[&str], mode: Mode) -> Tally {
                 }
             }
             assert_eq!(got, want, "the file's counts of {group}");
+            for (m, n) in want {
+                *stated.entry(m).or_default() += n;
+            }
         }
+        assert_eq!(tally.ran, stated, "the rows run");
     }
     tally
+}
+
+/// The names a list of `name: why` lines opens with.
+fn named(lines: &[String]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|l| l.split(": ").next().unwrap())
+        .collect()
 }
 
 fn print(tally: &Tally) {
@@ -786,18 +834,17 @@ fn rows_of_record_handed() {
         tally.divergences.len(),
         tally.unspellable.len()
     );
-    assert_eq!(ran, 46, "the rows of the word hold 46 rows");
     assert_eq!(tally.ran.len(), 1);
     assert!(tally.divergences.is_empty(), "{:#?}", tally.divergences);
     assert!(tally.unspellable.is_empty());
 }
 
-/// The rows of the record and the door, the leaf rows and the crate's own,
-/// each under its own machine; then every row of the latch in the file (the
-/// word's 46 among them) a second time through the door, where the Lean's
-/// `stepRecheck_eq_step` states the two machines agree: every step of the
-/// row's trace, and of a trace it compares with, meets a word that is not
-/// `conflicted` or an input that is neither a chain event nor a recheck.
+/// Every group but the word's, each row under its own machine; then every row
+/// of the latch in the file (the word's among them) a second time through the
+/// doors, where the Lean's `stepRecheck_eq_step` states the two machines
+/// agree: no step of the row's trace, nor of a trace it compares with, is a
+/// chain event or a recheck on a `conflicted` word or a take on an
+/// `abandoned` one. The rows it does not cover are `UNCOVERED`.
 ///
 /// No row of the file starts from a state stored before the record existed
 /// (each starts at `State.init "T"`), so no row is one the crate answers
@@ -805,7 +852,16 @@ fn rows_of_record_handed() {
 /// such rows is printed, and is 0.
 #[test]
 fn rows_of_record_recheck() {
-    let tally = replay(&["recheck", "leaf", "crate"], Mode::AsWritten);
+    let groups = ["handed", "recheck", "leaf", "crate", "take", "subject"];
+    let file: Value = serde_json::from_str(ROWS_OF_RECORD).unwrap();
+    let counted: BTreeSet<&str> = file["counts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(counted, BTreeSet::from(groups), "a group nobody replays");
+    let tally = replay(&groups[1..], Mode::AsWritten);
     print(&tally);
     let under = |m: &str| tally.ran.get(m).copied().unwrap_or(0);
     let ran: usize = tally.ran.values().sum();
@@ -816,11 +872,11 @@ fn rows_of_record_recheck() {
         tally.divergences.len(),
         tally.unspellable.len()
     );
-    assert_eq!((under("recheck"), under("step")), (45, 8));
     assert!(tally.divergences.is_empty(), "{:#?}", tally.divergences);
-    assert_eq!(tally.unspellable.len(), 1);
+    let unspellable = UNSPELLABLE.map(|(name, _)| name);
+    assert_eq!(named(&tally.unspellable), unspellable);
 
-    let door = replay(&["handed", "recheck", "leaf", "crate"], Mode::Door);
+    let door = replay(&groups, Mode::Door);
     print(&door);
     let ran = door.ran.get("step").copied().unwrap_or(0);
     let spelled = ran - door.unspellable.len();
@@ -831,6 +887,6 @@ fn rows_of_record_recheck() {
         door.divergences.len(),
         door.unspellable.len()
     );
-    assert_eq!(ran, 54);
+    assert_eq!(named(&door.uncovered), UNCOVERED);
     assert!(door.divergences.is_empty(), "{:#?}", door.divergences);
 }

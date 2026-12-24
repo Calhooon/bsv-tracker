@@ -1,10 +1,10 @@
 //! The compact byte form of one [`State`](crate::State) (bsv-stack-lean #92).
 //!
-//! Version 2, every field in order, which [`State::to_compact`] writes:
+//! Version 3, every field in order, which [`State::to_compact`] writes:
 //!
 //! | field | encoding |
 //! | --- | --- |
-//! | version | one byte, `2` |
+//! | version | one byte, `3` |
 //! | txid | an id |
 //! | word | a tag byte (`0` unknown, `1` built, `2` announced, `3` seen, `4` mined, `5` stale, `6` rejected and its reason, `7` conflicted and its ids, `8` abandoned, `9` handed) |
 //! | evidence | `0`, or `1` and the checked proof's txid (an id), path, header hash and root (ids), root (an id) and depth (a varint) |
@@ -16,11 +16,17 @@
 //! | competitors | a varint count, then each competitor of [`State::rivals`], the newest at the front: its txid (an id), its length (`0`, or `1` and a varint), its checked proof (`0`, or `1` and the record as the evidence field writes it) and its mark (`0` standing, `1` gone) |
 //! | prior word | `0`, or `1` and the word held when the conflict began ([`State::prior`]), as the word field writes it |
 //! | tx length | `0`: the host never handed the transaction's bytes. Or `1` and a varint: the transaction's measured length in bytes ([`State::tx_len`]) |
+//! | retaken | `0` or `1` ([`State::retaken`]) |
 //!
-//! Version 1 is version 2 without its last four fields, with no word tag `9`
-//! and no re-ask tags `7` and `8`. The reader reads both: a version 1 row restores as
-//! the state it restored to before, with no instance, no competitor, no
-//! prior word and no measured length.
+//! Version 2 is version 3 without its last field. Version 1 is version 2
+//! without its last four fields, with no word tag `9` and no re-ask tags `7`
+//! and `8`. The reader reads all three: a version 2 row restores with
+//! `retaken` false, and a version 1 row with that, no instance, no
+//! competitor, no prior word and no measured length.
+//!
+//! The tracked transaction is never its own competitor. A `conflicted` word
+//! of any version whose list holds the state's own txid, in any case, is
+//! read without it: an earlier release listed it when a node's verdict did.
 //!
 //! The length is a measure, never absence: a length of zero is `01 00`. A
 //! transaction of exactly 64 bytes is never taken as proven by a merkle path,
@@ -73,6 +79,7 @@
 //! [`State::prior`]: crate::State::prior
 //! [`State::handed_to`]: crate::State::handed_to
 //! [`State::tx_len`]: crate::State::tx_len
+//! [`State::retaken`]: crate::State::retaken
 
 use crate::{
     CheckError, CheckedProof, Competitor, HandedTo, Header, Height, Hint, HintStatus, Proof, Reask,
@@ -82,8 +89,8 @@ use bsv_rs::transaction::{MerkleHash, MerklePath, MerklePathLeaf, Txid};
 use std::fmt;
 
 /// The version byte [`State::to_compact`](crate::State::to_compact) writes.
-/// [`State::from_compact`](crate::State::from_compact) reads it and `1`.
-pub const COMPACT_VERSION: u8 = 2;
+/// [`State::from_compact`](crate::State::from_compact) reads it, `1` and `2`.
+pub const COMPACT_VERSION: u8 = 3;
 
 /// Bytes [`State::from_compact`](crate::State::from_compact) refuses. A
 /// refusal restores nothing; the host re-tracks the transaction.
@@ -126,6 +133,8 @@ pub(crate) struct Parts {
     pub prior: Option<Word>,
     /// None for a version 1 row and for a state the host never measured.
     pub tx_len: Option<u64>,
+    /// False for a row of version 1 or 2.
+    pub retaken: bool,
 }
 
 pub(crate) struct Fields<'a> {
@@ -140,6 +149,7 @@ pub(crate) struct Fields<'a> {
     pub rivals: &'a [Competitor],
     pub prior: Option<&'a Word>,
     pub tx_len: Option<u64>,
+    pub retaken: bool,
 }
 
 pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
@@ -174,15 +184,15 @@ pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
         w.flag(rival.gone());
     }
     w.option(fields.prior, Writer::word);
-    // The measured length, the last field.
     w.option(fields.tx_len, Writer::varint);
+    w.flag(fields.retaken);
     w.0
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
     let mut r = Reader { bytes, version: 0 };
     let version = r.byte()?;
-    if version != 1 && version != COMPACT_VERSION {
+    if !(1..=COMPACT_VERSION).contains(&version) {
         return Err(CompactError::UnknownVersion(version));
     }
     r.version = version;
@@ -190,7 +200,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
     if txid != txid.to_ascii_lowercase() {
         return Err(CompactError::Malformed("txid not lowercase"));
     }
-    let word = r.word()?;
+    let mut word = r.word()?;
+    if let Some(Word::Conflicted { competitors }) = &mut word {
+        competitors.retain(|id| !id.eq_ignore_ascii_case(&txid));
+    }
     let evidence = r.option(|r| r.checked(&txid))?;
     let suspect = r.flag()?;
     let count = r.count()?;
@@ -229,6 +242,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         };
         tx_len = r.option(Reader::varint)?;
     }
+    let retaken = version >= 3 && r.flag()?;
     if !r.bytes.is_empty() {
         return Err(CompactError::TrailingBytes);
     }
@@ -268,6 +282,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         rivals,
         prior,
         tx_len,
+        retaken,
     })
 }
 

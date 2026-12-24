@@ -13,7 +13,7 @@
 //!
 //! Three of the four run each trace under both machines (for #47): the latch
 //! (the Lean's `step`) and the machine with the door
-//! (`Params::recheck_conflicted`, the Lean's `stepRecheck`), and a
+//! (`Params::doors`, the Lean's `stepRecheck`), and a
 //! competitor's proof is one of two competitors' (`tx_bytes(2, 191)` and
 //! `tx_bytes(3, 191)`), built from its bytes. `same_evidence_same_word` runs
 //! over the latch alone: theorem (iv) is a statement of `step`, and over the
@@ -39,7 +39,7 @@ const MODES: [bool; 2] = [false, true];
 
 /// The tests' parameters under the machine `door` names.
 fn machine(door: bool) -> Params {
-    params().with_recheck_conflicted(door)
+    params().with_doors(door)
 }
 
 /// A hint or a host act, which answers no error, under `p`.
@@ -366,11 +366,20 @@ fn hint_changes_no_chain_word() {
                     prop_assert_eq!(s.suspect(), before.suspect());
                     prop_assert_eq!(s.tx_len(), before.tx_len());
                     if s.word() != before.word() {
-                        prop_assert!(matches!(
-                            (before.word(), s.word()),
-                            (Word::Built | Word::Handed, Word::Announced | Word::Seen)
-                                | (Word::Announced, Word::Seen)
-                        ));
+                        // An `abandoned` word is raised over the doors alone.
+                        let heard = p.doors && before.word() == &Word::Abandoned;
+                        prop_assert_eq!(s.retaken(), before.retaken() || heard);
+                        let raised = match before.word() {
+                            Word::Built | Word::Handed => {
+                                matches!(s.word(), Word::Announced | Word::Seen)
+                            }
+                            Word::Announced => s.word() == &Word::Seen,
+                            Word::Abandoned => {
+                                heard && matches!(s.word(), Word::Announced | Word::Seen)
+                            }
+                            _ => false,
+                        };
+                        prop_assert!(raised);
                         // A hint that moves the word empties the list.
                         prop_assert!(s.handed_to().is_empty());
                     } else {
@@ -387,7 +396,7 @@ fn hint_changes_no_chain_word() {
 }
 
 /// Theorem (iv), over the latch alone (`State::step` with
-/// `Params::recheck_conflicted` off): the Lean states it of `step`, and over
+/// `Params::doors` off): the Lean states it of `step`, and over
 /// the door equal views of two states that hold different records of a
 /// conflict give different words (`sameViewOtherRecord`).
 #[test]

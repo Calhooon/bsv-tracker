@@ -589,7 +589,7 @@ fn an_invalidation_finds_its_block_in_any_case() {
 /// The same for a competitor's block under the recheck of `conflicted`.
 #[test]
 fn an_invalidation_finds_a_competitors_block_in_any_case() {
-    let door = params().with_recheck_conflicted(true);
+    let door = params().with_doors(true);
     for (held, event) in invalidations_in_any_case() {
         let txid = hash(1);
         let rival = competitor(7, 10, 2);
@@ -656,7 +656,7 @@ fn a_recheck_reads_a_root_in_any_case() {
 /// gone: the word stays `conflicted`.
 #[test]
 fn a_competitor_whose_root_is_in_another_case_still_stands() {
-    let door = params().with_recheck_conflicted(true);
+    let door = params().with_doors(true);
     let rival = competitor(7, 10, 2);
     let mut h = TestHeaders::default();
     h.insert(&rival, 10);

@@ -15,7 +15,7 @@
 //! bystander, and acts drawn among: its own proof built from its bytes, stated
 //! at its length, stated at another, stated at 64, or taken out of a record;
 //! a competitor's proof from bytes, stated, or out of a record; the measure
-//! (`Tracker::track_bytes`); a restore of the state's own version 2 bytes, of
+//! (`Tracker::track_bytes`); a restore of the state's own bytes, of
 //! its version 1 bytes, of a row born apart and mined on a stated length, of
 //! a row whose length field is set by hand, or of a measured birth; and every
 //! other input: a host act, a hint, a chain event, a recheck, a verdict.
@@ -90,30 +90,32 @@ fn record(txid: &str, len: u64, height: u32, sibling: u64) -> Proof {
 }
 
 /// The version 1 bytes of a state version 1 can hold (no instance, no
-/// record of a conflict, no prior word, no measure): version 2's with the
-/// opening byte `01` and its last four fields, each empty, cut.
+/// record of a conflict, no prior word, no measure): the written ones with the
+/// opening byte `01` and their last five fields, each empty, cut.
 fn version_1(s: &State) -> Option<Vec<u8>> {
     if !s.handed_to().is_empty()
         || !s.rivals().is_empty()
         || s.prior().is_some()
         || s.tx_len().is_some()
+        || s.retaken()
     {
         return None;
     }
     let mut b = s.to_compact();
-    assert_eq!(b[b.len() - 4..], [0, 0, 0, 0]);
-    b.truncate(b.len() - 4);
+    assert_eq!(b[b.len() - 5..], [0, 0, 0, 0, 0]);
+    b.truncate(b.len() - 5);
     b[0] = 1;
     Some(b)
 }
 
-/// The version 2 bytes of an unmeasured state with its length field set by
+/// The bytes of an unmeasured state with its length field set by
 /// hand to `len`.
 fn with_len_field(s: &State, len: u64) -> Option<Vec<u8>> {
     if s.tx_len().is_some() {
         return None;
     }
     let mut b = s.to_compact();
+    let mark = b.pop()?;
     assert_eq!(b.pop(), Some(0));
     b.push(1);
     let mut n = len;
@@ -126,6 +128,7 @@ fn with_len_field(s: &State, len: u64) -> Option<Vec<u8>> {
         }
         b.push(byte | 0x80);
     }
+    b.push(mark);
     Some(b)
 }
 

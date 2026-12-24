@@ -124,7 +124,9 @@ pub enum NodeVerdict {
     },
     /// The node names competing transactions.
     Conflicted {
-        /// The competing txids the node names.
+        /// The competing txids the node names. A competitor is another
+        /// transaction: the tracked one's own id, in any case, is dropped,
+        /// and a verdict that then names nobody still writes `conflicted`.
         competitors: Vec<TxId>,
     },
 }
@@ -161,7 +163,7 @@ pub enum Evidence {
     /// A checked competitor goes on the record of the conflict
     /// ([`State::rivals`]) with its proof and its length, and the word held
     /// when the conflict began is kept ([`State::prior`]): the recheck of
-    /// `conflicted` ([`Params::recheck_conflicted`]) reads both.
+    /// `conflicted` ([`Params::doors`]) reads both.
     /// `Tracker.onCompetitor`.
     Competitor(Proof),
     /// A chain event from the host's header feed.
@@ -404,7 +406,7 @@ pub enum Reask {
     /// `conflicted` word has returned to the word held before the conflict
     /// ([`State::prior`]). Fetch the tracked transaction's proof and the
     /// named competitors' proofs again. Written only under
-    /// [`Params::recheck_conflicted`]. `Tracker.Reask.competitorGone`.
+    /// [`Params::doors`]. `Tracker.Reask.competitorGone`.
     CompetitorGone {
         /// The competitors the `conflicted` word named before it returned.
         competitors: Vec<TxId>,
@@ -502,24 +504,42 @@ pub struct Params {
     /// [`doubts::accepts`]: crate::doubts::accepts
     /// [`decode_envelope`]: crate::decode_envelope
     pub versions: Vec<u64>,
-    /// Which of the two machines the host runs. `false`, the default, is
-    /// the latch (`Tracker.step`): a `conflicted` word stays `conflicted`
-    /// under every chain event and recheck, and leaves only by its own
-    /// checked proof or a node's `rejected`. `true` is the machine with the
-    /// door (`Tracker.stepRecheck`): a chain event that names a standing
-    /// competitor on a `conflicted` word's record ([`State::rivals`]), and an
-    /// executed [`Evidence::Recheck`] on that word, read the host's header at
-    /// each standing competitor's height. When every competitor's root is
-    /// gone, the word returns to the word held before the conflict
-    /// ([`State::prior`]), a `seen` as `announced`, with
-    /// [`Reask::CompetitorGone`]; a competitor a node's verdict named never
-    /// leaves this way. Every other input runs the latch's step in either
-    /// mode.
+    /// Which of the two machines the host runs: one switch for two doors.
     ///
-    /// A host turns it on only when its own rules for a returned word are
-    /// ready: a coin it released when the payment read `conflicted` is still
-    /// released after the return, unless the host locks it back.
-    pub recheck_conflicted: bool,
+    /// `false`, the default, is the latch (`Tracker.step`): a dead word stays
+    /// dead. A `conflicted` word stays under every chain event and recheck
+    /// and leaves only by its own checked proof or a node's `rejected`; an
+    /// `abandoned` word stays under every hint.
+    ///
+    /// `true` is the machine with the doors (`Tracker.stepRecheck`), the
+    /// latch on every input but these:
+    ///
+    /// - **The conflict's door.** A chain event that names a standing
+    ///   competitor on a `conflicted` word's record ([`State::rivals`]), and
+    ///   an executed [`Evidence::Recheck`] on that word, read the host's
+    ///   header at each standing competitor's height. When every competitor's
+    ///   root is gone, the word returns to the word held before the conflict
+    ///   ([`State::prior`]), a `seen` as `announced`, with
+    ///   [`Reask::CompetitorGone`]; a competitor a node's verdict named never
+    ///   leaves this way.
+    /// - **The take's door.** A hint that a broadcaster or a courier holds
+    ///   the transaction ([`HintStatus::Accepted`],
+    ///   [`HintStatus::MempoolPresent`], [`HintStatus::Seen`]) moves an
+    ///   `abandoned` word as it moves a `built` one, to `announced` or
+    ///   `seen`, and marks the state [`State::retaken`]. No other hint and no
+    ///   hand-over moves `abandoned`, and no take moves `rejected` or
+    ///   `conflicted`.
+    ///
+    /// **What a host owes when it turns the doors on.** A word that comes
+    /// back spends its inputs again, so the host locks those coins again in
+    /// the same write that stores the word (an input another action has
+    /// locked stays with that action), and its offer reads
+    /// [`State::retaken`]: the change of a retaken transaction is not offered
+    /// while another live action holds one of its inputs. It delivers a take
+    /// to an `abandoned` row, and neither polls an ended transaction nor posts
+    /// one again by itself. A host that cannot do all of it leaves the doors
+    /// off.
+    pub doors: bool,
 }
 impl Params {
     /// The row versions [`decode_envelope`](crate::decode_envelope) reads: 1,
@@ -529,7 +549,7 @@ impl Params {
     /// The parameters a host must say: the age threshold, in the clock's
     /// seconds, and the spend depth. The feed's named number is absent (no
     /// check, today's host), the row versions are [`Params::VERSIONS`] and
-    /// the machine is the latch ([`Params::recheck_conflicted`] is `false`).
+    /// the machine is the latch ([`Params::doors`] is `false`).
     #[must_use]
     pub fn new(age_threshold: Timestamp, spend_depth: u64) -> Self {
         Self {
@@ -537,7 +557,7 @@ impl Params {
             bound: None,
             spend_depth,
             versions: Self::VERSIONS.to_vec(),
-            recheck_conflicted: false,
+            doors: false,
         }
     }
 
@@ -562,11 +582,11 @@ impl Params {
         self
     }
 
-    /// The same parameters with the machine `recheck_conflicted` names:
-    /// `true` for the machine with the door, `false` for the latch.
+    /// The same parameters with the machine [`Params::doors`] names: `true`
+    /// for the machine with the doors, `false` for the latch.
     #[must_use]
-    pub fn with_recheck_conflicted(mut self, recheck_conflicted: bool) -> Self {
-        self.recheck_conflicted = recheck_conflicted;
+    pub fn with_doors(mut self, doors: bool) -> Self {
+        self.doors = doors;
         self
     }
 }
@@ -588,6 +608,7 @@ pub struct State {
     rivals: Vec<Competitor>,
     prior: Option<Word>,
     tx_len: Option<u64>,
+    retaken: bool,
 }
 impl State {
     /// Birth with no chain claim or stored evidence, as in `Tracker.State.init`.
@@ -636,6 +657,7 @@ impl State {
             rivals: vec![],
             prior: None,
             tx_len,
+            retaken: false,
         }
     }
     /// The host's tracked transaction.
@@ -696,12 +718,26 @@ impl State {
     }
     /// The word held when the conflict began (`Tracker.State.prior`), or
     /// `None` before any conflict. Never `Mined` and never `Conflicted`. The
-    /// latch reads it nowhere; under [`Params::recheck_conflicted`] a
+    /// latch reads it nowhere; under [`Params::doors`] a
     /// conflict whose every competitor's root is gone returns to it, a
     /// `Seen` as `Announced`.
     #[must_use]
     pub fn prior(&self) -> Option<&Word> {
         self.prior.as_ref()
+    }
+    /// Whether a take ever brought this transaction back from `abandoned`
+    /// (`Tracker.State.retaken`). The take's door ([`Params::doors`]) alone
+    /// writes it, and nothing clears it: with the doors off it is `false`
+    /// for good.
+    ///
+    /// The host's offer reads it: while the transaction was `abandoned` its
+    /// inputs were free, so another live action may hold one now, and until
+    /// that action is dead or this one is mined, the change of this
+    /// transaction is not offered. It is of the hint tier, as the word it
+    /// comes with: two hosts with the same evidence may differ in it.
+    #[must_use]
+    pub fn retaken(&self) -> bool {
+        self.retaken
     }
     /// The transaction's measured length in bytes, or `None` where the host
     /// never handed the bytes. It is written only from bytes the crate hashed
@@ -807,12 +843,13 @@ impl State {
             self.reask = None;
         }
     }
-    /// The compact byte form (bsv-stack-lean #92), version 2: a version byte,
+    /// The compact byte form (bsv-stack-lean #92), version 3: a version byte,
     /// the txid, the word, the evidence, the suspect mark, the hints, the last
     /// hint time, the re-ask, the instances of [`State::handed_to`], the
     /// record of a conflict ([`State::rivals`]), the word held when it began
-    /// ([`State::prior`]), and the measured length
-    /// ([`State::tx_len`]). The layout is in the source of `src/compact.rs`; the
+    /// ([`State::prior`]), the measured length ([`State::tx_len`]) and the
+    /// mark of [`State::retaken`]. The layout is in the source of
+    /// `src/compact.rs`; the
     /// version byte changes when the layout does, so a later release tells an
     /// earlier layout from its own rather than misreading it.
     #[must_use]
@@ -829,6 +866,7 @@ impl State {
             rivals: &self.rivals,
             prior: self.prior.as_ref(),
             tx_len: self.tx_len,
+            retaken: self.retaken,
         })
     }
     /// Restore a state from [`State::to_compact`]'s bytes.
@@ -848,15 +886,24 @@ impl State {
     /// The record of a conflict and the prior word return exactly: a
     /// competitor's checked proof comes back as its record, held together
     /// but not checked against any headers, and its competitor is not marked
-    /// suspect. A host under [`Params::recheck_conflicted`] that wants the
+    /// suspect. A host under [`Params::doors`] that wants the
     /// record read against today's headers feeds [`Evidence::Recheck`]. A
     /// version 1 row restores with an empty record and no prior word, which
     /// never leaves `conflicted` by a recheck; a competitor or a verdict that
     /// joins it puts the row's own competitors on the record as named, so
     /// they never leave either.
     ///
-    /// The measured length returns as it was written: a version 2 row
-    /// restores [`State::tx_len`], and a version 1 row restores unmeasured.
+    /// The tracked transaction is never its own competitor: where a stored
+    /// `conflicted` word lists the state's own txid, in any case, the list
+    /// is read without it. An earlier release wrote such a row from a node's
+    /// verdict that named the transaction itself.
+    ///
+    /// [`State::retaken`] returns from a version 3 row; a row of version 1 or
+    /// 2 was written before the take's door and restores `false`.
+    ///
+    /// The measured length returns as it was written: a row of version 2 or
+    /// later restores [`State::tx_len`], and a version 1 row restores
+    /// unmeasured.
     /// A `mined` row of version 1 was written before the crate measured a
     /// transaction; it restores `mined` as before and nothing more is asked
     /// of it, and a host that later hands its bytes meets
@@ -870,7 +917,8 @@ impl State {
     /// # Errors
     ///
     /// [`CompactError::UnknownVersion`] for a version this crate does not
-    /// read (it reads 1 and 2; a version 1 row restores with no instance), [`CompactError::Truncated`], [`CompactError::TrailingBytes`] and
+    /// read (it reads 1, 2 and 3; a version 1 row restores with no instance),
+    /// [`CompactError::Truncated`], [`CompactError::TrailingBytes`] and
     /// [`CompactError::Malformed`] for bytes the encoder never writes (a
     /// `mined` word with no stored proof among them), and
     /// [`CompactError::Evidence`] for a stored proof that does not hold
@@ -905,6 +953,7 @@ impl State {
             rivals: parts.rivals,
             prior: parts.prior,
             tx_len: parts.tx_len,
+            retaken: parts.retaken,
         };
         if mined {
             state.suspect = true;
@@ -939,12 +988,21 @@ impl State {
     ///
     /// # The two machines
     ///
-    /// [`Params::recheck_conflicted`] names the machine. Off, the default, it
-    /// is the latch (`Tracker.step`): a `Conflicted` word stays as it is under
-    /// every chain event and recheck. On, it is the machine with the door
-    /// (`Tracker.stepRecheck`): a `Conflicted` word meeting an
+    /// [`Params::doors`] names the machine. Off, the default, it is the latch
+    /// (`Tracker.step`): a `Conflicted` word stays as it is under every chain
+    /// event and recheck, and an `Abandoned` word under every hint. On, it is
+    /// the machine with the doors (`Tracker.stepRecheck`), and every input
+    /// neither door takes is the latch's step.
+    ///
+    /// The take's door: an `Abandoned` word meeting a hint that a broadcaster
+    /// or a courier holds the transaction ([`HintStatus::Accepted`],
+    /// [`HintStatus::MempoolPresent`], [`HintStatus::Seen`]) reads what that
+    /// hint gives a `Built` word, the hint is recorded as any hint is, and
+    /// [`State::retaken`] is `true` from then on. Nothing else moves.
+    ///
+    /// The conflict's door: a `Conflicted` word meeting an
     /// [`Evidence::Chain`] or an [`Evidence::Recheck`] goes through the
-    /// recheck of the conflict, and every other input is the latch's step.
+    /// recheck of the conflict.
     /// The recheck reads the host's header at the height of each standing
     /// competitor that carries a proof, one read each, and nothing more: a
     /// header there with another root than the competitor's marks it gone,
@@ -973,13 +1031,26 @@ impl State {
         headers: &H,
         input: Input,
     ) -> Result<(), CheckError> {
-        if params.recheck_conflicted && matches!(self.word, Word::Conflicted { .. }) {
+        if params.doors && matches!(self.word, Word::Conflicted { .. }) {
             match &input {
                 Input::Evidence(Evidence::Chain(event)) => {
                     return self.on_chain_conflict(headers, event);
                 }
                 Input::Evidence(Evidence::Recheck) => return self.recheck_conflict(headers),
                 _ => {}
+            }
+        }
+        // `Tracker.onTakeBack`: here and never in `on_hint`, which the latch
+        // shares. A host of the latch does not lock the coins of a word that
+        // comes back, and would offer them twice.
+        if params.doors && self.word == Word::Abandoned {
+            if let Input::Hint(hint) = &input {
+                if hint.status.is_take() {
+                    self.word = Word::Built;
+                    self.on_hint(hint.clone());
+                    self.retaken = true;
+                    return Ok(());
+                }
             }
         }
         match input {
@@ -1189,7 +1260,7 @@ impl State {
                     gone: false,
                 };
                 if let Word::Conflicted { competitors } = &mut self.word {
-                    name_the_unrecorded(competitors, &mut self.rivals);
+                    name_the_unrecorded(&self.txid, competitors, &mut self.rivals);
                     competitors.insert(0, competitor);
                     self.rivals.insert(0, entry);
                 } else {
@@ -1307,7 +1378,7 @@ impl State {
     }
 
     /// A chain event, through the machine `params` names: the door for a
-    /// `Conflicted` word under [`Params::recheck_conflicted`], else the
+    /// `Conflicted` word under [`Params::doors`], else the
     /// latch's [`State::on_chain`]. What [`Tracker::on_chain`](crate::Tracker::on_chain)
     /// runs on each word it selects.
     pub(crate) fn chain_step<H: Headers + ?Sized>(
@@ -1316,7 +1387,7 @@ impl State {
         headers: &H,
         event: &ChainEvent,
     ) -> Result<(), CheckError> {
-        if params.recheck_conflicted && matches!(self.word, Word::Conflicted { .. }) {
+        if params.doors && matches!(self.word, Word::Conflicted { .. }) {
             self.on_chain_conflict(headers, event)
         } else {
             self.on_chain(headers, event)
@@ -1453,6 +1524,10 @@ impl State {
     /// the record and the prior word; `Conflicted` writes its competitors at
     /// the front, puts them on the record with no proof (no root rechecks
     /// them) and keeps the prior word as a competitor's proof does.
+    ///
+    /// The tracked transaction is never its own competitor
+    /// (`Tracker.NodeVerdict.others`): the list is read without its id, in
+    /// any case. A verdict that then names nobody still writes its word.
     fn on_verdict(&mut self, verdict: NodeVerdict) {
         if matches!(self.word, Word::Mined(_)) {
             self.reask = Some(Reask::Recheck);
@@ -1465,14 +1540,15 @@ impl State {
                 self.handed_to.clear();
                 self.word = Word::Rejected { reason };
             }
-            NodeVerdict::Conflicted { competitors } => {
+            NodeVerdict::Conflicted { mut competitors } => {
+                competitors.retain(|id| !id.eq_ignore_ascii_case(&self.txid));
                 let named: Vec<Competitor> =
                     competitors.iter().cloned().map(Competitor::named).collect();
                 if let Word::Conflicted {
                     competitors: previous,
                 } = &mut self.word
                 {
-                    name_the_unrecorded(previous, &mut self.rivals);
+                    name_the_unrecorded(&self.txid, previous, &mut self.rivals);
                     previous.splice(0..0, competitors);
                     self.rivals.splice(0..0, named);
                 } else {
@@ -1492,13 +1568,14 @@ impl State {
 /// after the join. Only a restored version 1 row, whose record is empty,
 /// lists such an id: its competitors then stand as named ones and never
 /// leave by a chain event or a recheck. A row nothing joins is not touched.
+/// The tracked transaction's own id is never named, whatever the list holds.
 /// Ahead of the Lean: `Tracker.onCompetitor` and `Tracker.onVerdict` keep
 /// the record of such a state as it was.
-fn name_the_unrecorded(listed: &[TxId], rivals: &mut Vec<Competitor>) {
+fn name_the_unrecorded(tracked: &str, listed: &[TxId], rivals: &mut Vec<Competitor>) {
     let mut recorded: std::collections::BTreeSet<TxId> =
         rivals.iter().map(|r| r.txid.clone()).collect();
     for id in listed {
-        if recorded.insert(id.clone()) {
+        if !id.eq_ignore_ascii_case(tracked) && recorded.insert(id.clone()) {
             rivals.push(Competitor::named(id.clone()));
         }
     }
@@ -1622,6 +1699,17 @@ mod tests {
             })
         );
         assert_eq!(state, before);
+    }
+
+    /// The arm no public road reaches, since the reader and the verdict door
+    /// drop the id before it: the named join never names the tracked
+    /// transaction.
+    #[test]
+    fn the_named_join_never_names_the_tracked_transaction() {
+        let mut rivals = vec![];
+        let listed = ["AB".into(), "cd".into(), "ab".into()];
+        super::name_the_unrecorded("ab", &listed, &mut rivals);
+        assert_eq!(rivals, [super::Competitor::named("cd".into())]);
     }
 
     /// `Tracker.leaveWord`, every arm: `seen` returns as `announced`; a
