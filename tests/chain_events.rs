@@ -436,3 +436,132 @@ fn split_shapes_mirror_the_emitter_relationship_checks() {
     at_fork["tips"][1]["height"] = json!(965_876);
     assert!(decode_envelope(&serde_json::to_vec(&at_fork).unwrap()).is_ok());
 }
+
+/// Upper-cases every other run of 64 hex digits of a pinned event, the first
+/// one when `upper`, so one hash is written in two cases in one body.
+fn mix_cases(wire: &str, mut upper: bool) -> String {
+    let mut out = String::new();
+    let mut rest = wire;
+    while !rest.is_empty() {
+        let run = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if run == 64 {
+            if upper {
+                out.push_str(&rest[..64].to_ascii_uppercase());
+            } else {
+                out.push_str(&rest[..64]);
+            }
+            upper = !upper;
+            rest = &rest[64..];
+        } else {
+            out.push_str(&rest[..run.max(1)]);
+            rest = &rest[run.max(1)..];
+        }
+    }
+    out
+}
+
+/// The event with its cumulative works lowercased: they are kept as sent.
+fn works_lowered(event: &ChainEvent) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                for (name, v) in o.iter_mut() {
+                    match v {
+                        Value::String(s) if name == "chainWork" => s.make_ascii_lowercase(),
+                        v => walk(v),
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(event).unwrap();
+    walk(&mut v);
+    v
+}
+
+/// Issue 28: every hash, root and txid is lowercased as it is decoded, before
+/// the fields are compared, so an event that mixes cases is the event.
+#[test]
+fn an_event_that_mixes_cases_decodes_as_its_lowercase_form() {
+    for wire in [
+        include_str!("vectors/chain_events/tip.json"),
+        include_str!("vectors/chain_events/fork.json"),
+        include_str!("vectors/chain_events/reorg.json"),
+        include_str!("vectors/chain_events/invalidated.json"),
+        include_str!("vectors/chain_events/frozen.json"),
+        include_str!("vectors/chain_events/tip_age.json"),
+        include_str!("vectors/chain_events/split.json"),
+        include_str!("vectors/chain_events/split_resolved.json"),
+    ] {
+        let plain = decode_envelope(wire.as_bytes()).unwrap();
+        assert_ne!(mix_cases(wire, true), wire);
+        // Both phases, so each field is upper in one of the two.
+        for body in [mix_cases(wire, true), mix_cases(wire, false)] {
+            let event = decode_envelope(body.as_bytes()).unwrap();
+            assert_eq!(works_lowered(&event), works_lowered(&plain), "{body}");
+        }
+    }
+}
+
+/// The comparisons run on the lowered text: two tips that are one hash in two
+/// cases are one tip, and a tip whose hash is another is still refused.
+#[test]
+fn a_hash_in_another_case_is_the_same_hash_and_never_a_second_tip() {
+    let tip: Value = serde_json::from_str(include_str!("vectors/chain_events/tip.json")).unwrap();
+    let mut upper = tip.clone();
+    upper["hash"] = json!(tip["hash"].as_str().unwrap().to_ascii_uppercase());
+    assert_eq!(
+        decode_envelope(upper.to_string().as_bytes()),
+        decode_envelope(tip.to_string().as_bytes())
+    );
+    let mut other = tip.clone();
+    other["hash"] = json!("AB".repeat(32));
+    rejects_shape(&other);
+
+    for wire in [
+        include_str!("vectors/chain_events/fork.json"),
+        include_str!("vectors/chain_events/split.json"),
+    ] {
+        let mut one: Value = serde_json::from_str(wire).unwrap();
+        let field = if one["kind"] == "fork" {
+            "competingTips"
+        } else {
+            "tips"
+        };
+        one[field][1]["hash"] = json!(one[field][0]["hash"].as_str().unwrap().to_ascii_uppercase());
+        rejects_shape(&one);
+    }
+    // The prefix of a split's key is no hash: it is never lowered into shape.
+    let mut key: Value =
+        serde_json::from_str(include_str!("vectors/chain_events/split_resolved.json")).unwrap();
+    key["key"] = json!(key["key"].as_str().unwrap().to_ascii_uppercase());
+    rejects_shape(&key);
+}
+
+/// An invalidation finds the word checked against its block whatever case the
+/// host's headers and the feed write the block's hash in.
+#[test]
+fn an_invalidation_finds_its_block_in_any_case() {
+    let block = "ab".repeat(32);
+    for held in [block.clone(), block.to_ascii_uppercase()] {
+        for fed in [block.clone(), block.to_ascii_uppercase()] {
+            let txid = hash(1);
+            let p = proof(&txid, 10, 2);
+            let mut h = TestHeaders::default();
+            h.insert(&p, 10);
+            h.headers.get_mut(&10).unwrap().hash.clone_from(&held);
+            let mut t = Tracker::new(params());
+            t.track(&txid);
+            t.apply(&txid, &h, Input::Evidence(Evidence::Proof(p)))
+                .unwrap();
+            mined(t.get(&txid).unwrap(), 10);
+            h.move_root(10, 11);
+            let row = json!({"v": 1, "kind": "invalidated", "blockHash": fed});
+            let event = decode_envelope(row.to_string().as_bytes()).unwrap();
+            assert_eq!(t.on_chain(&h, event).len(), 1, "{held} {fed}");
+            assert_eq!(t.get(&txid).unwrap().word(), &Word::Stale);
+        }
+    }
+}

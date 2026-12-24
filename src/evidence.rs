@@ -8,10 +8,21 @@ use crate::{Hash, Height, TxId};
 /// The active header projection retained with a proof, as in `Tracker.Header`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
-    /// The block's display order hash.
+    /// The block's display order hash. The record a check keeps holds it in
+    /// lower case, as a decoded event names a block.
     pub hash: Hash,
     /// The header's display order merkle root.
     pub merkle_root: Hash,
+}
+impl Header {
+    /// The header as a record keeps it: its hash in lower case, so an
+    /// invalidation finds it whatever case the host's headers are written in.
+    fn recorded(self) -> Self {
+        Self {
+            hash: self.hash.to_ascii_lowercase(),
+            ..self
+        }
+    }
 }
 
 /// A fault reported by the host's header snapshot.
@@ -398,7 +409,7 @@ impl CheckedProof {
         }
         Ok(Self {
             proof,
-            header,
+            header: header.recorded(),
             root,
             depth,
         })
@@ -466,7 +477,7 @@ fn checked<H: Headers + ?Sized>(headers: &H, proof: Proof) -> Result<CheckedProo
     }
     Ok(CheckedProof {
         proof: Proof { len: None, ..proof },
-        header,
+        header: header.recorded(),
         root,
         depth: u64::from(tip) - u64::from(height) + 1,
     })
