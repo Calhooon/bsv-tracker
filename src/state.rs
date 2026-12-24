@@ -1571,8 +1571,8 @@ mod tests {
         let path = MerklePath::new(
             10,
             vec![vec![
-                MerklePathLeaf::new_txid(0, txid.clone()),
-                MerklePathLeaf::new(1, "bb".repeat(32)),
+                MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+                MerklePathLeaf::new(1, "bb".repeat(32).parse().unwrap()),
             ]],
         )
         .unwrap();

@@ -116,8 +116,8 @@ impl Names {
                 MerklePath::new(
                     height,
                     vec![vec![
-                        MerklePathLeaf::new_txid(at, id.clone()),
-                        MerklePathLeaf::new(1 - at, other),
+                        MerklePathLeaf::new_txid(at, id.parse().unwrap()),
+                        MerklePathLeaf::new(1 - at, other.parse().unwrap()),
                     ]],
                 )
                 .unwrap()

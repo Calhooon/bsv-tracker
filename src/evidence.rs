@@ -1,7 +1,7 @@
 use std::fmt;
 
 use bsv_rs::primitives::hash::sha256d;
-use bsv_rs::transaction::MerklePath;
+use bsv_rs::transaction::{MerklePath, Txid};
 
 use crate::{Hash, Height, TxId};
 
@@ -188,7 +188,11 @@ impl Proof {
     /// use bsv_tracker::{CheckError, Proof, State};
     /// let raw_tx = [0x5a_u8; 191];
     /// let txid = State::measured(&raw_tx).txid().to_owned();
-    /// let leaves = vec![MerklePathLeaf::new_txid(0, txid.clone()), MerklePathLeaf::new(1, "bb".repeat(32))];
+    /// let sibling = "bb".repeat(32);
+    /// let leaves = vec![
+    ///     MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+    ///     MerklePathLeaf::new(1, sibling.parse().unwrap()),
+    /// ];
     /// let path = MerklePath::new(100, vec![leaves]).unwrap();
     /// let proof = Proof::new(&raw_tx, path.clone()).unwrap();
     /// assert_eq!(proof.txid(), txid);
@@ -199,7 +203,9 @@ impl Proof {
     ///
     /// [`CheckError::AmbiguousLength`] for exactly 64 bytes, before anything
     /// is hashed; [`CheckError::InvalidProof`] when the path fails bsv-rs's
-    /// validation or does not reduce for the txid of the bytes.
+    /// validation or does not reduce for the txid of the bytes, a step on
+    /// the txid's own path that decodes as a transaction (BRC-240) among
+    /// them. The text inside is bsv-rs's and may change: never match on it.
     pub fn new(tx_bytes: &[u8], path: MerklePath) -> Result<Self, CheckError> {
         if tx_bytes.len() as u64 == AMBIGUOUS_TX_LEN {
             return Err(CheckError::AmbiguousLength);
@@ -285,27 +291,33 @@ impl Proof {
     ///
     /// [`CheckError::InvalidProof`] when bsv-rs cannot reduce the path.
     pub fn root(&self) -> Result<Hash, CheckError> {
-        self.path
-            .compute_root(Some(&self.txid))
-            .map_err(|e| CheckError::InvalidProof(e.to_string()))
+        reduce(sdk_txid(&self.txid)?, &self.path)
     }
+}
+
+/// The crate's text id as bsv-rs's, the edge between the two: 64 hex digits
+/// in either case.
+fn sdk_txid(txid: &str) -> Result<Txid, CheckError> {
+    Txid::from_hex(txid)
+        .map_err(|_| CheckError::InvalidProof("txid must be 32 bytes of hex".into()))
+}
+
+/// The root the path reduces to for the txid, as the crate's lowercase text.
+fn reduce(txid: Txid, path: &MerklePath) -> Result<Hash, CheckError> {
+    path.compute_root(Some(txid))
+        .map(|root| root.to_string())
+        .map_err(|e| CheckError::InvalidProof(e.to_string()))
 }
 
 /// The txid's form and the path's reduction, shared by every constructor of
 /// [`Proof`]: the txid lowercased and 32 bytes of hex, the path revalidated
 /// through bsv-rs and reduced for the txid.
 fn bind(txid: &str, path: MerklePath) -> Result<(TxId, MerklePath), CheckError> {
-    let txid = txid.to_ascii_lowercase();
-    if txid.len() != 64 || !txid.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(CheckError::InvalidProof(
-            "txid must be 32 bytes of hex".into(),
-        ));
-    }
+    let txid = sdk_txid(txid)?;
     let path = MerklePath::new_unchecked(path.block_height, path.path)
         .map_err(|e| CheckError::InvalidProof(e.to_string()))?;
-    path.compute_root(Some(&txid))
-        .map_err(|e| CheckError::InvalidProof(e.to_string()))?;
-    Ok((txid, path))
+    reduce(txid, &path)?;
+    Ok((txid.to_string(), path))
 }
 
 /// A capability produced only by [`Headers::check`]. There is no unchecked
@@ -315,7 +327,7 @@ fn bind(txid: &str, path: MerklePath) -> Result<(TxId, MerklePath), CheckError> 
 /// use bsv_tracker::{CheckedProof, Header, Proof};
 /// use bsv_rs::transaction::MerklePath;
 /// let txid = "01".repeat(32);
-/// let proof = Proof::with_stated_len(&txid, 191, MerklePath::from_coinbase_txid(&txid, 10)).unwrap();
+/// let proof = Proof::with_stated_len(&txid, 191, MerklePath::from_coinbase_txid(txid.parse().unwrap(), 10)).unwrap();
 /// let header = Header { hash: "02".repeat(32), merkle_root: txid.clone() };
 /// let _ = CheckedProof { proof, header, root: txid, depth: 1 };
 /// ```

@@ -10,6 +10,7 @@
     clippy::panic
 )]
 mod common;
+use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
 use bsv_tracker::*;
 use common::*;
 use proptest::prelude::*;
@@ -482,6 +483,105 @@ fn bytes_that_forge_a_mined_word_are_refused() {
         State::from_compact(&fresh),
         Err(CompactError::Malformed("varint not shortest"))
     );
+}
+
+/// Issue 44: a stored leaf is one of three forms. One whose hash is not 64
+/// hex digits, or whose flags contradict, is refused where it is read, never
+/// read as a duplicate; a hash an earlier release kept in upper case restores
+/// in lower case.
+#[test]
+fn a_stored_leaf_that_is_no_leaf_is_malformed() {
+    let txid = hash(1);
+    let sibling = "ab".repeat(32);
+    let path = MerklePath::new(
+        10,
+        vec![vec![
+            MerklePathLeaf::new_txid(0, txid.parse().unwrap()),
+            MerklePathLeaf::new(1, sibling.parse().unwrap()),
+        ]],
+    )
+    .unwrap();
+    let p = Proof::with_stated_len(&txid, STATED_LEN, path).unwrap();
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    let bytes = s.to_compact();
+    // The sibling's leaf: its flag byte, the id's tag, the 32 bytes.
+    let flags = find(&bytes, &hex_bytes(&sibling), 0) - 2;
+    assert_eq!(bytes[flags..flags + 2], [4, 0]);
+    let leaf = |form: &[u8]| {
+        let mut row = bytes.clone();
+        row.splice(flags..flags + 34, form.iter().copied());
+        State::from_compact(&row)
+    };
+    let text = |flags: u8, hash: &str| {
+        let mut form = vec![flags, 1, u8::try_from(hash.len()).unwrap()];
+        form.extend_from_slice(hash.as_bytes());
+        form
+    };
+    for flags in [4, 6] {
+        for hash in ["", "zz", &sibling[..62], &sibling[..63], &"zz".repeat(32)] {
+            assert_eq!(
+                leaf(&text(flags, hash)),
+                Err(CompactError::Malformed("leaf hash")),
+                "{flags} {hash:?}"
+            );
+        }
+    }
+    // No hash and not a duplicate, a duplicate flagged a txid, an unknown bit.
+    for flags in [0, 2, 3, 8, 9] {
+        assert_eq!(
+            leaf(&[flags]),
+            Err(CompactError::Malformed("leaf flags")),
+            "{flags}"
+        );
+    }
+    // A duplicate with a hash.
+    for flags in [5, 7] {
+        let mut form = vec![flags, 0];
+        form.extend(hex_bytes(&sibling));
+        assert_eq!(
+            leaf(&form),
+            Err(CompactError::Malformed("leaf flags")),
+            "{flags}"
+        );
+    }
+    // A duplicate is still a leaf: the row is read, and its root is another.
+    assert_eq!(
+        leaf(&[1]),
+        Err(CompactError::Evidence(CheckError::RootMismatch(10)))
+    );
+    let upper = leaf(&text(4, &sibling.to_ascii_uppercase())).unwrap();
+    assert_eq!(
+        upper.to_compact(),
+        State::from_compact(&bytes).unwrap().to_compact()
+    );
+}
+
+/// A stored proof with a step that decodes as a transaction (BRC-240) is no
+/// proof when the row is read back, as at the constructor
+/// (`a_step_that_decodes_as_a_transaction_is_no_proof`).
+#[test]
+fn a_stored_step_that_decodes_as_a_transaction_is_refused() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("vectors/brc237/t64.json")).unwrap();
+    let raw = hex_bytes(v["raw_tx"].as_str().unwrap());
+    let display = |half: &[u8]| -> Vec<u8> { half.iter().rev().copied().collect() };
+    let text = |b: &[u8]| -> String { b.iter().map(|b| format!("{b:02x}")).collect() };
+    let txid = text(&display(&raw[..32]));
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    let mut bytes = s.to_compact();
+    let at = find(&bytes, &hex_bytes(&hash(2)), 0);
+    bytes[at..at + 32].copy_from_slice(&display(&raw[32..]));
+    assert!(matches!(
+        State::from_compact(&bytes),
+        Err(CompactError::Evidence(CheckError::InvalidProof(_)))
+    ));
 }
 
 #[test]

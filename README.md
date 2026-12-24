@@ -1,7 +1,8 @@
 # bsv-tracker
 
 **0.9.0-beta.11**, a transaction evidence state machine: a prerelease of the
-`beta` line, on **bsv-rs =0.9.0-beta.12**. The stable line is `main`, whose
+`beta` line, whose tip is on **bsv-rs 0.11** (0.9.0-beta.11 itself pins
+`=0.9.0-beta.12`). The stable line is `main`, whose
 release 0.8.0 is on bsv-rs 0.8.0. crates.io carries both versions; the
 repository's Releases page has a Release for each tag.
 
@@ -215,7 +216,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // shown that these bytes spend our input; the crate checks their hash.
     let rival_tx = [0x6b_u8; 191];
     let rival = State::measured(&rival_tx).txid().to_owned();
-    let leaves = vec![MerklePathLeaf::new_txid(0, rival.clone()), MerklePathLeaf::new(1, "bb".repeat(32))];
+    let leaves = vec![MerklePathLeaf::new_txid(0, rival.parse()?), MerklePathLeaf::new(1, "bb".repeat(32).parse()?)];
     let proof = Proof::new(&rival_tx, MerklePath::new(100, vec![leaves])?)?;
     headers.0.insert(100, Header { hash: "cc".repeat(32), merkle_root: proof.root()? });
     payment.step(&latch, &headers, Input::Evidence(Evidence::Competitor(proof)))?;
@@ -288,7 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let raw_tx = [0x5a_u8; 191];
     let mut coin = State::measured(&raw_tx);
     let txid = coin.txid().to_owned();
-    let leaves = vec![MerklePathLeaf::new_txid(0, txid.clone()), MerklePathLeaf::new(1, "bb".repeat(32))];
+    let leaves = vec![MerklePathLeaf::new_txid(0, txid.parse()?), MerklePathLeaf::new(1, "bb".repeat(32).parse()?)];
     let proof = Proof::new(&raw_tx, MerklePath::new(100, vec![leaves])?)?;
     let headers = Verified(Header { hash: "cc".repeat(32), merkle_root: proof.root()? });
     let params = Params::new(3600, 3); // the age threshold in seconds, the spend depth
