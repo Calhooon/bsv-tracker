@@ -506,8 +506,9 @@ fn restore_carries_the_held_measure() {
 
     // Held at 191, a row that carries another measure: refused, nothing moved.
     let mut bytes = State::new(&txid).to_compact();
-    assert_eq!(bytes.pop(), Some(0));
-    bytes.extend([1, 0xbe, 0x01]);
+    // The length and the mark after it.
+    assert_eq!(bytes.split_off(bytes.len() - 2), [0, 0]);
+    bytes.extend([1, 0xbe, 0x01, 0]);
     let other = State::from_compact(&bytes).unwrap();
     assert_eq!(other.tx_len(), Some(190));
     let mut t = Tracker::new(params());

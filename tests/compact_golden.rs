@@ -4,6 +4,10 @@
 //! without a verdict and every re-ask, each written by `State::to_compact`
 //! and compared with bytes spelled out here as hex. A change that moves one
 //! byte the crate writes fails here, whatever else it keeps.
+//!
+//! The goldens are the version 2 bytes 0.9.0-beta.11 wrote, and they never
+//! move: a row a host stored still restores. Version 3 is their relation
+//! (`version_3_of`), spelled whole for the states of the mark `retaken`.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(
@@ -13,6 +17,7 @@
     clippy::panic
 )]
 mod common;
+use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
 use bsv_tracker::*;
 use common::*;
 
@@ -20,13 +25,31 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The bytes the state writes, against the golden; a state whose word is not
+/// The bytes a state no take brought back writes, by the version 2 bytes of
+/// the same state: the opening byte `03` and one byte `00` at the end.
+fn version_3_of(version_2: &str) -> String {
+    assert!(version_2.starts_with("02"));
+    format!("03{}00", &version_2[2..])
+}
+
+/// The bytes the state writes, against its version 2 golden, which restores
+/// the same; a state whose word is not
 /// `mined` also restores equal to itself (a mined word restores suspect with
 /// its recheck due, `State::from_compact`'s rule, so it is not compared).
-fn golden(name: &str, s: &State, expected: &str) {
+fn golden(name: &str, s: &State, version_2: &str) {
     let bytes = s.to_compact();
-    assert_eq!(hex(&bytes), expected, "{name}: the compact bytes moved");
+    assert_eq!(
+        hex(&bytes),
+        version_3_of(version_2),
+        "{name}: the compact bytes moved"
+    );
     let restored = State::from_compact(&bytes).unwrap();
+    assert!(!restored.retaken(), "{name}");
+    assert_eq!(
+        State::from_compact(&unhex(version_2)).unwrap(),
+        restored,
+        "{name}: version 2"
+    );
     if !matches!(s.word(), Word::Mined(_)) {
         assert_eq!(&restored, s, "{name}");
     }
@@ -395,13 +418,13 @@ fn abandoned() {
 }
 
 /// The bytes of `twin`, a state born from the same txid without its bytes
-/// and stepped alike, with the last field, the length, set to `len`: a
+/// and stepped alike, with its length, before the closing mark, set to `len`: a
 /// measured state writes its measure and nothing else differently, since a
 /// record's proof carries no length of its own.
 fn twin_with_len(twin: &State, len: &str) -> String {
     let bytes = hex(&twin.to_compact());
-    assert!(bytes.ends_with("00"));
-    format!("{}{len}", &bytes[..bytes.len() - 2])
+    assert!(bytes.ends_with("0000"));
+    format!("{}{len}00", &bytes[..bytes.len() - 4])
 }
 
 fn measured_unknown_state() -> State {
@@ -667,14 +690,16 @@ fn version_2_is_version_1_with_four_empty_fields() {
         // The conflicted state of record holds a record since #47
         // (`conflicted_by_ids_and_text`); its version 1 row holds none.
         if !matches!(built.word(), Word::Conflicted { .. }) {
-            assert_eq!(hex(&built.to_compact()), version_2_of(v1), "{name}");
+            let written = version_3_of(&version_2_of(v1));
+            assert_eq!(hex(&built.to_compact()), written, "{name}");
         }
         let from_1 = State::from_compact(&unhex(v1)).unwrap();
         let from_2 = State::from_compact(&unhex(&version_2_of(v1))).unwrap();
         assert_eq!(from_2, from_1, "{name}");
         if !matches!(built.word(), Word::Mined(_)) {
             // A version 1 row re-encoded writes the relation.
-            assert_eq!(hex(&from_1.to_compact()), version_2_of(v1), "{name}");
+            let written = version_3_of(&version_2_of(v1));
+            assert_eq!(hex(&from_1.to_compact()), written, "{name}");
         }
     }
 }
@@ -791,7 +816,10 @@ fn handed_refusals() {
     let one = hex(&handed_to_one_with_reannounce_state().to_compact());
     let two = hex(&handed_to_two_one_renewed_state().to_compact());
     let o = opening();
-    assert_eq!(one, format!("{o}09000000000107010361726305000000"));
+    assert_eq!(
+        one,
+        version_3_of(&format!("{o}09000000000107010361726305000000"))
+    );
     // Under version 1, word tag 9 and re-ask tag 7 do not exist.
     let v1 = format!("01{}", &o[2..]);
     refused(
@@ -836,7 +864,7 @@ fn handed_refusals() {
     // The record of competitors and the prior word hold values since #47:
     // their refusals are `tests/compact.rs`'s
     // `the_record_and_the_prior_word_refusals`.
-    // The length's byte is the last: without it the bytes end inside a field.
+    // The length's byte is version 2's last: without it the bytes end inside a field.
     refused(
         "no length field",
         &format!("{o}090000000001070103617263050000"),
@@ -865,7 +893,7 @@ fn an_instance_beside_each_word_of_record() {
             let restored = State::from_compact(&unhex(&handed)).unwrap();
             assert_eq!(restored.handed_to(), &[HandedTo::new("arc", 5)], "{name}");
             assert_eq!(restored.prior(), Some(&Word::Handed), "{name}");
-            assert_eq!(hex(&restored.to_compact()), handed, "{name}");
+            assert_eq!(hex(&restored.to_compact()), version_3_of(&handed), "{name}");
         }
     }
 }
@@ -918,7 +946,7 @@ fn z_and_its_headers() -> (Proof, TestHeaders, TestHeaders) {
 fn a_version_1_conflicted_row_keeps_its_competitors_under_the_door() {
     let (mut s, listed) = version_1_conflicted();
     let (z, hz, gone) = z_and_its_headers();
-    let door = params().with_recheck_conflicted(true);
+    let door = params().with_doors(true);
     s.step(&door, &hz, Input::Evidence(Evidence::Competitor(z.clone())))
         .unwrap();
     let mut joined = vec![z.txid().to_owned()];
@@ -988,20 +1016,19 @@ fn a_version_1_conflicted_row_is_latched_with_the_door_off() {
 
 /// A version 1 `conflicted` row that no competitor joins is never touched:
 /// the door on, a reorg, a recheck and a tip leave it as it was restored, its
-/// record empty, and it writes back the bytes the base wrote for it (the
-/// version 1 row with the opening byte `02` and four empty fields after the
-/// re-ask).
+/// record empty, and it writes back whole (the version 1 row with the
+/// opening byte `03` and five empty fields after the re-ask).
 #[test]
 fn a_version_1_conflicted_row_nothing_joins_never_leaves_and_writes_back_whole() {
     let (restored, _) = version_1_conflicted();
     let written = concat!(
-        "02000000000000000000000000000000000000000000000000000000000000000001070200000000",
+        "03000000000000000000000000000000000000000000000000000000000000000001070200000000",
         "000000000000000000000000000000000000000000000000000000000801094e6f742d416e2d4964",
-        "000000000000000000",
+        "00000000000000000000",
     );
     assert_eq!(hex(&restored.to_compact()), written);
     let (_, _, gone) = z_and_its_headers();
-    let door = params().with_recheck_conflicted(true);
+    let door = params().with_doors(true);
     let mut s = restored.clone();
     for input in [
         chain_reorg(0),
@@ -1082,7 +1109,7 @@ fn returned_with_the_record_marked_state() -> State {
     let mut s = conflicted_with_a_checked_competitor_state();
     let (_, mut h) = competitor_x();
     h.move_root(10, 510);
-    let door = params().with_recheck_conflicted(true);
+    let door = params().with_doors(true);
     s.step(&door, &h, Input::Evidence(Evidence::Chain(reorg(10))))
         .unwrap();
     assert_eq!(s.word(), &Word::Announced);
@@ -1299,7 +1326,7 @@ fn record_refusals() {
     let no_prior = conflicted_with_a_checked_competitor_bytes("01bf01", "00");
     let s = State::from_compact(&unhex(&no_prior)).unwrap();
     assert_eq!(s.prior(), None);
-    assert_eq!(hex(&s.to_compact()), no_prior);
+    assert_eq!(hex(&s.to_compact()), version_3_of(&no_prior));
 }
 
 /// A record with no prior word, written by a run: the published version 1
@@ -1318,4 +1345,178 @@ fn a_record_with_no_prior_word_is_written_by_a_run_and_restores() {
     let restored = State::from_compact(&bytes).unwrap();
     assert_eq!(restored, s);
     assert_eq!(restored.to_compact(), bytes);
+}
+
+// ---------------------------------------------------------------------------
+// Version 3: the mark `retaken`
+// ---------------------------------------------------------------------------
+
+/// A payment built, abandoned and then taken, the doors on.
+fn retaken_state() -> State {
+    let h = TestHeaders::default();
+    let mut s = abandoned_state();
+    let taken = Hint::new("arc", HintStatus::Accepted, 2);
+    s.step(&params().with_doors(true), &h, Input::Hint(taken))
+        .unwrap();
+    assert_eq!(s.word(), &Word::Announced);
+    assert!(s.retaken());
+    s
+}
+
+/// Word tag `02`; no evidence, not suspect; the take and its time; no re-ask,
+/// no instance, no competitor, no prior word, no measured length; and the
+/// mark, `01`, the last byte.
+fn retaken_bytes() -> String {
+    format!(
+        "0300{}020000{ARC_ACCEPTED_AT_2}000000000001",
+        "0000000000000000000000000000000000000000000000000000000000000001"
+    )
+}
+
+#[test]
+fn retaken_and_not_retaken_at_version_3() {
+    let s = retaken_state();
+    assert_eq!(hex(&s.to_compact()), retaken_bytes());
+    let restored = State::from_compact(&unhex(&retaken_bytes())).unwrap();
+    assert_eq!(restored, s);
+    assert!(restored.retaken());
+    // A state never brought back, spelled whole.
+    let unknown = concat!(
+        "03000000000000000000000000000000000000000000000000000000000000000001",
+        "0000000000000000000000",
+    );
+    assert_eq!(hex(&State::new(hash(1)).to_compact()), unknown);
+    assert_eq!(
+        State::from_compact(&unhex(unknown)),
+        Ok(State::new(hash(1)))
+    );
+}
+
+/// The same fields under version 2, which has no mark, restore `false`; the
+/// two states differ in the mark alone.
+#[test]
+fn a_version_2_row_restores_not_retaken() {
+    let v3 = retaken_bytes();
+    let v2 = format!("02{}", &v3[2..v3.len() - 2]);
+    let from_2 = State::from_compact(&unhex(&v2)).unwrap();
+    assert!(!from_2.retaken());
+    assert_ne!(from_2, retaken_state());
+    assert_eq!(hex(&from_2.to_compact()), version_3_of(&v2));
+    // Version 2 with the mark's byte is over-long.
+    refused(
+        "version 2 with a mark",
+        &format!("02{}", &v3[2..]),
+        CompactError::TrailingBytes,
+    );
+}
+
+#[test]
+fn version_3_refusals() {
+    let v3 = retaken_bytes();
+    for n in 0..v3.len() / 2 {
+        refused("a prefix", &v3[..2 * n], CompactError::Truncated);
+    }
+    refused("over-long", &format!("{v3}00"), CompactError::TrailingBytes);
+    refused(
+        "a mark that is no flag",
+        &format!("{}02", &v3[..v3.len() - 2]),
+        CompactError::Malformed("flag"),
+    );
+    refused(
+        "a later version",
+        &format!("04{}", &v3[2..]),
+        CompactError::UnknownVersion(4),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The tracked transaction is never its own competitor
+// ---------------------------------------------------------------------------
+
+/// A `conflicted` row an earlier release wrote on a list that names the
+/// tracked transaction, in either case and under version 1 or 2, is read
+/// without that id. A competitor then joins, and the row written after it
+/// restores.
+#[test]
+fn a_conflicted_row_that_lists_itself_is_read_without_itself() {
+    let txid = "ab".repeat(32);
+    let own = format!("00{txid}");
+    let upper = format!("0140{}", hex(txid.to_ascii_uppercase().as_bytes()));
+    let other = format!("00{}", hash(8));
+    let (x, h) = competitor_x();
+    for (opening, end) in [("01", ""), ("02", "00000000")] {
+        for own in [&own, &upper] {
+            for (list, left) in [
+                (format!("0702{own}{other}"), vec![hash(8)]),
+                (format!("0701{own}"), vec![]),
+            ] {
+                let row = format!("{opening}00{txid}{list}0000000000{end}");
+                let mut s = State::from_compact(&unhex(&row)).unwrap();
+                let word = |ids: Vec<String>| Word::Conflicted { competitors: ids };
+                assert_eq!(s.word(), &word(left.clone()), "{row}");
+                assert_eq!(State::from_compact(&s.to_compact()), Ok(s.clone()));
+                step(&mut s, &h, Input::Evidence(Evidence::Competitor(x.clone())));
+                let mut joined = vec![x.txid().to_owned()];
+                joined.extend(left);
+                assert_eq!(s.word(), &word(joined.clone()), "{row}");
+                let ids: Vec<&str> = s.rivals().iter().map(Competitor::txid).collect();
+                assert_eq!(ids, joined, "{row}");
+                assert_eq!(State::from_compact(&s.to_compact()), Ok(s), "{row}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The paths of a stored proof
+// ---------------------------------------------------------------------------
+
+/// A state mined on `path` is written and restored; its recheck done, it is
+/// the state that wrote the bytes.
+fn path_restores(name: &str, path: MerklePath) {
+    let p = Proof::with_stated_len(hash(1), STATED_LEN, path).unwrap();
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p.clone())));
+    let bytes = s.to_compact();
+    let mut restored = State::from_compact(&bytes).unwrap();
+    let stored = restored.evidence().unwrap().proof();
+    assert_eq!(stored, &p, "{name}");
+    assert_eq!(restored.to_compact().len(), bytes.len() + 1, "{name}");
+    step(&mut restored, &h, Input::Evidence(Evidence::Recheck));
+    assert_eq!(restored, s, "{name}");
+    assert_eq!(restored.to_compact(), bytes, "{name}");
+}
+
+fn tracked_leaf(offset: u64) -> MerklePathLeaf {
+    MerklePathLeaf::new_txid(offset, hash(1).parse().unwrap())
+}
+
+fn sibling_leaf(offset: u64, n: u64) -> MerklePathLeaf {
+    MerklePathLeaf::new(offset, hash(n).parse().unwrap())
+}
+
+#[test]
+fn a_path_with_a_duplicate_leaf_restores() {
+    let level = vec![tracked_leaf(0), MerklePathLeaf::new_duplicate(1)];
+    path_restores("a duplicate", MerklePath::new(10, vec![level]).unwrap());
+}
+
+#[test]
+fn a_one_leaf_coinbase_path_restores() {
+    path_restores(
+        "a coinbase alone",
+        MerklePath::from_coinbase_txid(hash(1).parse().unwrap(), 10),
+    );
+}
+
+#[test]
+fn a_path_of_several_levels_restores() {
+    let levels = vec![
+        vec![tracked_leaf(2), sibling_leaf(3, 5)],
+        vec![sibling_leaf(0, 6)],
+        vec![sibling_leaf(1, 7)],
+    ];
+    path_restores("three levels", MerklePath::new(10, levels).unwrap());
 }

@@ -285,7 +285,7 @@ fn the_latch_selects_no_conflicted_word_and_moves_none() {
 #[test]
 fn the_latch_outputs_are_the_same_with_the_mode_named_off() {
     assert_eq!(
-        latch_outputs(params().with_recheck_conflicted(false)),
+        latch_outputs(params().with_doors(false)),
         latch_outputs(params())
     );
 }
@@ -297,7 +297,7 @@ fn the_latch_outputs_are_the_same_with_the_mode_named_off() {
 /// competitor's block returns the word.
 #[test]
 fn the_door_selects_the_conflicted_words_its_competitors_name() {
-    let (updates, states) = latch_outputs(params().with_recheck_conflicted(true));
+    let (updates, states) = latch_outputs(params().with_doors(true));
     let named: Vec<Vec<&str>> = updates
         .iter()
         .map(|u| u.iter().map(|c| c.txid.as_str()).collect())
@@ -367,7 +367,7 @@ fn the_door_reads_one_header_per_standing_competitor_with_a_proof() {
     for p in [&x, &z, &low] {
         h.insert(p, u64::from(p.height()));
     }
-    let mut tracker = Tracker::new(params().with_recheck_conflicted(true));
+    let mut tracker = Tracker::new(params().with_doors(true));
     for p in [&x, &z] {
         tracker
             .apply(

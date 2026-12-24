@@ -10,14 +10,14 @@
 //! Every state is reached by a random trace from the tracked transaction's
 //! birth (`Subject`: a txid alone, or bytes of 63, 64, 65 or 191, born
 //! measured or from its txid), each trace run under both machines: the
-//! latch (`Params::recheck_conflicted` off, the Lean's `step`) and the
+//! latch (`Params::doors` off, the Lean's `step`) and the
 //! machine with the door (on, `stepRecheck`). The draw: every host act and
 //! the three of the hand-over, every hint status, the subject's own proof by
 //! either constructor with and without its header, the proofs of two
 //! competitors built from their bytes (`tx_bytes(2, 191)` and
 //! `tx_bytes(3, 191)`) with and without their header, both node verdicts (a
-//! `conflicted` one naming a competitor no proof is offered for, or one of
-//! the two), the competitors' roots moved, dropped and put back in the
+//! `conflicted` one naming a competitor no proof is offered for, one of the
+//! two, the subject itself in either case, or the subject and another), the competitors' roots moved, dropped and put back in the
 //! headers, reorgs, forks, tips, splits, resolved splits, invalidations, a
 //! recheck under headers that answer, that have no header and that fault,
 //! and the measure. A statement of one step is asked of every step; a
@@ -63,7 +63,7 @@ fn latch() -> Params {
 }
 
 fn door() -> Params {
-    latch().with_recheck_conflicted(true)
+    latch().with_doors(true)
 }
 
 /// The two competitors' numbers: their bytes are `tx_bytes(n, 191)`.
@@ -137,6 +137,20 @@ fn same_but_reask(a: &State, b: &State) -> bool {
         && a.rivals() == b.rivals()
         && a.prior() == b.prior()
         && a.tx_len() == b.tx_len()
+        && a.retaken() == b.retaken()
+}
+
+/// `Tracker.HintStatus.isTake`.
+fn isTake(status: &HintStatus) -> bool {
+    matches!(
+        status,
+        HintStatus::Accepted | HintStatus::Seen | HintStatus::MempoolPresent { .. }
+    )
+}
+
+/// `Tracker.takeOnAbandoned`: the take's door takes this input.
+fn takeOnAbandoned(s: &State, i: &Input) -> bool {
+    s.word() == &Word::Abandoned && matches!(i, Input::Hint(k) if isTake(&k.status))
 }
 
 // ---------------------------------------------------------------------------
@@ -222,10 +236,13 @@ fn input(w: &mut World, code: u8, a: u8, b: u8) -> Option<Input> {
             reason: format!("node-{a}"),
         })),
         19 => Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted {
-            competitors: vec![match a % 3 {
-                0 => hash(50),
-                _ => rival.txid().to_owned(),
-            }],
+            competitors: match a % 6 {
+                0 => vec![hash(50)],
+                1 => vec![w.subject.txid.clone()],
+                2 => vec![w.subject.txid.to_ascii_uppercase(), hash(50)],
+                3 => vec![rival.txid().to_owned(), w.subject.txid.clone()],
+                _ => vec![rival.txid().to_owned()],
+            },
         })),
         20 | 21 => {
             w.h.move_root(height, block(height) + 500);
@@ -342,7 +359,7 @@ fn each_state(check: impl Fn(&Step<'_>) -> Result<(), TestCaseError>) {
 /// Every state the door reaches.
 fn each_door_state(check: impl Fn(&Step<'_>) -> Result<(), TestCaseError>) {
     each_state(|e| {
-        if e.p.recheck_conflicted {
+        if e.p.doors {
             check(e)?;
         }
         Ok(())
@@ -400,7 +417,7 @@ fn hit(n: &Cell<u32>) {
 fn step_conflicted_latched() {
     let n = Cell::new(0);
     each_state(|e| {
-        if e.p.recheck_conflicted || conflicted(e.after).is_none() {
+        if e.p.doors || conflicted(e.after).is_none() {
             return Ok(());
         }
         hit(&n);
@@ -418,13 +435,14 @@ fn step_conflicted_latched() {
 }
 
 /// The two machines agree on every input but a chain event or a recheck
-/// that meets a `conflicted` word: the state and the answer.
+/// that meets a `conflicted` word and a take that meets an `abandoned` one:
+/// the state and the answer.
 #[test]
 fn stepRecheck_eq_step() {
     let (n, m) = (Cell::new(0), Cell::new(0));
     each_step(|e| {
         let Some(i) = e.input else { return Ok(()) };
-        if conflicted(e.before).is_some() && door_takes(i) {
+        if (conflicted(e.before).is_some() && door_takes(i)) || takeOnAbandoned(e.before, i) {
             return Ok(());
         }
         if conflicted(e.before).is_some() {
@@ -775,10 +793,7 @@ fn onChainConflict_keeps() {
 fn conflicted_exits() {
     let (proof, rejected, returned) = (Cell::new(0), Cell::new(0), Cell::new(0));
     each_step(|e| {
-        if !e.p.recheck_conflicted
-            || conflicted(e.before).is_none()
-            || conflicted(e.after).is_some()
-        {
+        if !e.p.doors || conflicted(e.before).is_none() || conflicted(e.after).is_some() {
             return Ok(());
         }
         match e.input {
@@ -836,10 +851,7 @@ fn hint_never_moves_conflicted() {
 fn handed_written_cases() {
     let (by_hand, by_return) = (Cell::new(0), Cell::new(0));
     each_step(|e| {
-        if !e.p.recheck_conflicted
-            || e.before.word() == &Word::Handed
-            || e.after.word() != &Word::Handed
-        {
+        if !e.p.doors || e.before.word() == &Word::Handed || e.after.word() != &Word::Handed {
             return Ok(());
         }
         if matches!(e.input, Some(Input::Host(HostAction::HandOver { .. }))) {
@@ -955,6 +967,328 @@ fn returned_then_mined() {
     });
     reached("a state the proof may mine", &n);
     reached("a conflicted or returned state", &from_conflicted);
+}
+
+// ---------------------------------------------------------------------------
+// The take heard for an `abandoned` word
+// ---------------------------------------------------------------------------
+
+/// The hints of every status, the takes among them, at the step's clock.
+fn every_hint(e: &Step<'_>) -> Vec<Hint> {
+    let height = u32::from(e.b % 6) + 1;
+    (0..9).map(|code| hint_of(code, height, 99)).collect()
+}
+
+/// A state after a competitor's checked proof was put on it and its root then
+/// went: over the door the word is back, the conflict on the record.
+fn returned(s: &State) -> State {
+    let x = competitor(COMPETITORS[0], 3, 30);
+    let (mut there, mut moved) = (TestHeaders::default(), TestHeaders::default());
+    there.insert(&x, 1);
+    moved.insert(&competitor(COMPETITORS[0], 3, 31), 2);
+    let (t, r) = play(s, &door(), &there, Input::Evidence(Evidence::Competitor(x)));
+    assert_eq!(r, Ok(()));
+    let (t, r) = play(&t, &door(), &moved, Input::Evidence(Evidence::Recheck));
+    assert_eq!(r, Ok(()));
+    t
+}
+
+/// An `abandoned` state of a run, alone and with a conflict it came back
+/// from: a random run seldom offers the second.
+fn abandoned_states(e: &Step<'_>) -> Vec<State> {
+    if e.after.word() != &Word::Abandoned {
+        return vec![];
+    }
+    let back = returned(e.after);
+    assert_eq!(back.word(), &Word::Abandoned);
+    assert!(!back.rivals().is_empty() && back.prior() == Some(&Word::Abandoned));
+    vec![e.after.clone(), back]
+}
+
+/// Statement 1. Over the door an acceptance or a courier's presence on an
+/// `abandoned` word gives `announced` and a sighting `seen`. Every other hint
+/// (a claimed block among them), and every hint over the latch, leaves it
+/// `abandoned` and unmarked by the door.
+#[test]
+fn take_recovers_abandoned() {
+    let n = Cell::new(0);
+    each_state(|e| {
+        for s in abandoned_states(e) {
+            hit(&n);
+            for k in every_hint(e) {
+                let (t, r) = play(&s, &door(), e.h, Input::Hint(k.clone()));
+                let (l, _) = play(&s, &latch(), e.h, Input::Hint(k.clone()));
+                prop_assert_eq!(r, Ok(()));
+                prop_assert_eq!(l.word(), &Word::Abandoned);
+                prop_assert_eq!(l.retaken(), s.retaken());
+                let want = match k.status {
+                    HintStatus::Accepted | HintStatus::MempoolPresent { .. } => Word::Announced,
+                    HintStatus::Seen => Word::Seen,
+                    _ => {
+                        prop_assert_eq!(&t, &l);
+                        Word::Abandoned
+                    }
+                };
+                prop_assert_eq!(t.word(), &want);
+            }
+        }
+        Ok(())
+    });
+    reached("an abandoned word", &n);
+}
+
+/// The recovery's write, whole: the take is on the record with its time, a
+/// pending re-ask is as it was, no instance is named, the mark is written,
+/// and nothing else moves.
+#[test]
+fn take_records_as_a_hint() {
+    let (n, pending) = (Cell::new(0), Cell::new(0));
+    each_state(|e| {
+        let takes: Vec<Hint> = every_hint(e)
+            .into_iter()
+            .filter(|k| isTake(&k.status))
+            .collect();
+        let states = abandoned_states(e);
+        for (s, k) in states
+            .iter()
+            .flat_map(|s| takes.iter().map(move |k| (s, k)))
+        {
+            hit(&n);
+            if s.reask().is_some() {
+                hit(&pending);
+            }
+            let (t, _) = play(s, &door(), e.h, Input::Hint(k.clone()));
+            prop_assert_eq!(&t.hints()[0], k);
+            prop_assert_eq!(&t.hints()[1..], s.hints());
+            prop_assert_eq!(t.last_hint_at(), Some(k.observed));
+            prop_assert_eq!(t.reask(), s.reask());
+            prop_assert!(t.handed_to().is_empty());
+            prop_assert!(t.retaken());
+            prop_assert_eq!(t.txid(), s.txid());
+            prop_assert_eq!(t.evidence(), s.evidence());
+            prop_assert_eq!(t.suspect(), s.suspect());
+            prop_assert_eq!(t.rivals(), s.rivals());
+            prop_assert_eq!(t.prior(), s.prior());
+            prop_assert_eq!(t.tx_len(), s.tx_len());
+        }
+        Ok(())
+    });
+    reached("a take on an abandoned word", &n);
+    reached("a re-ask pending beside it", &pending);
+}
+
+/// Statement 2. Over the door a take leaves a `rejected` and a `conflicted`
+/// word as they are: the state is the latch's.
+#[test]
+fn take_recovers_no_other_dead_word() {
+    let (rejected, conflict) = (Cell::new(0), Cell::new(0));
+    each_state(|e| {
+        match e.after.word() {
+            Word::Rejected { .. } => hit(&rejected),
+            Word::Conflicted { .. } => hit(&conflict),
+            _ => return Ok(()),
+        }
+        for k in every_hint(e).into_iter().filter(|k| isTake(&k.status)) {
+            let (t, _) = play(e.after, &door(), e.h, Input::Hint(k.clone()));
+            prop_assert_eq!(t.word(), e.after.word());
+            prop_assert_eq!(t.retaken(), e.after.retaken());
+            prop_assert_eq!(&t, &play(e.after, &latch(), e.h, Input::Hint(k)).0);
+        }
+        Ok(())
+    });
+    reached("a rejected word", &rejected);
+    reached("a conflicted word", &conflict);
+}
+
+/// Statement 3. Over the door a hand-over on an `abandoned` word is refused
+/// whole: the same state. No other host act moves the word either.
+#[test]
+fn hand_over_never_recovers() {
+    let n = Cell::new(0);
+    each_state(|e| {
+        if e.after.word() != &Word::Abandoned {
+            return Ok(());
+        }
+        hit(&n);
+        for act in host_acts() {
+            let (t, _) = play(e.after, &door(), e.h, Input::Host(act.clone()));
+            prop_assert_eq!(t.word(), &Word::Abandoned);
+            if matches!(act, HostAction::HandOver { .. }) {
+                prop_assert_eq!(&t, e.after);
+            }
+        }
+        Ok(())
+    });
+    reached("an abandoned word", &n);
+}
+
+/// Every host act, at a time every age threshold has passed.
+fn host_acts() -> Vec<HostAction> {
+    vec![
+        HostAction::Build,
+        HostAction::Abandon,
+        HostAction::SpendAttempt,
+        HostAction::Tick(10_000),
+        HostAction::HandOver {
+            instance: INSTANCES[0].into(),
+            at: 10_000,
+        },
+        HostAction::Discharge {
+            instance: INSTANCES[0].into(),
+        },
+        HostAction::EndHold,
+    ]
+}
+
+/// Statement 4. No host act takes an `announced` or a `seen` word anywhere,
+/// so one abandonment is recovered at most once.
+#[test]
+fn take_recovers_once() {
+    let (n, back) = (Cell::new(0), Cell::new(0));
+    each_door_state(|e| {
+        if !matches!(e.after.word(), Word::Announced | Word::Seen) {
+            return Ok(());
+        }
+        hit(&n);
+        if e.after.retaken() {
+            hit(&back);
+        }
+        for act in host_acts() {
+            let (t, _) = play(e.after, e.p, e.h, Input::Host(act));
+            prop_assert_eq!(t.word(), e.after.word());
+        }
+        Ok(())
+    });
+    reached("a taken word", &n);
+    reached("a word a take brought back", &back);
+}
+
+/// The mark is the take's door's and nobody else's: a step keeps it, or was
+/// a take heard for an `abandoned` word with the doors on. Nothing clears it,
+/// a verdict, a conflict and its return among them.
+#[test]
+fn retaken_only_by_the_door() {
+    let (written, kept) = (Cell::new(0), Cell::new(0));
+    each_step(|e| {
+        let door_took = e.p.doors
+            && e.input
+                .as_ref()
+                .is_some_and(|i| takeOnAbandoned(e.before, i));
+        prop_assert_eq!(e.after.retaken(), e.before.retaken() || door_took);
+        if door_took {
+            hit(&written);
+        } else if e.before.retaken() && e.after.word() != e.before.word() {
+            hit(&kept);
+        }
+        if e.after.retaken() && matches!(e.after.word(), Word::Announced | Word::Seen) {
+            prop_assert!(returned(e.after).retaken());
+            let rejected = NodeVerdict::Rejected {
+                reason: "465".into(),
+            };
+            for i in [
+                says(vec![hash(50)]),
+                Input::Evidence(Evidence::Verdict(rejected)),
+            ] {
+                prop_assert!(play(e.after, e.p, e.h, i).0.retaken());
+            }
+        }
+        Ok(())
+    });
+    reached("the mark written", &written);
+    reached("the mark kept as the word moved", &kept);
+}
+
+// ---------------------------------------------------------------------------
+// The tracked transaction is never its own competitor
+// ---------------------------------------------------------------------------
+
+/// Along every run of either machine, no competitor on the record and no id
+/// of a `conflicted` word is the tracked transaction, in any case; so every
+/// state's own bytes restore.
+#[test]
+fn never_its_own_competitor() {
+    let named = Cell::new(0);
+    each_state(|e| {
+        if let Some(Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted { competitors }))) =
+            e.input
+        {
+            if competitors
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(e.after.txid()))
+            {
+                hit(&named);
+            }
+        }
+        let own = |id: &str| id.eq_ignore_ascii_case(e.after.txid());
+        prop_assert!(!e.after.rivals().iter().any(|r| own(r.txid())));
+        prop_assert!(!conflicted(e.after).is_some_and(|cs| cs.iter().any(|id| own(id))));
+        prop_assert!(State::from_compact(&e.after.to_compact()).is_ok());
+        Ok(())
+    });
+    reached("a verdict that names the subject", &named);
+}
+
+/// On a word that is not `mined`, a `conflicted` verdict writes `conflicted`
+/// whatever its list holds; every name on the list but the subject's is on
+/// the word and on the record, with no proof.
+#[test]
+fn conflict_verdict_still_writes() {
+    let n = Cell::new(0);
+    each_state(|e| {
+        if matches!(e.after.word(), Word::Mined(_)) {
+            return Ok(());
+        }
+        hit(&n);
+        let own = e.after.txid().to_owned();
+        let upper = own.to_ascii_uppercase();
+        for list in [
+            vec![],
+            vec![own.clone()],
+            vec![upper.clone()],
+            vec![own, hash(50), upper, hash(51)],
+        ] {
+            let others: Vec<TxId> = list
+                .iter()
+                .filter(|id| !id.eq_ignore_ascii_case(e.after.txid()))
+                .cloned()
+                .collect();
+            let (t, r) = play(e.after, e.p, e.h, says(list));
+            prop_assert_eq!(r, Ok(()));
+            let cs = conflicted(&t);
+            prop_assert!(cs.is_some_and(|cs| cs.starts_with(&others)));
+            for (id, rival) in others.iter().zip(t.rivals()) {
+                prop_assert_eq!(id, rival.txid());
+                prop_assert!(rival.checked().is_none() && rival.standing());
+            }
+            prop_assert!(t.rivals().len() >= others.len());
+        }
+        Ok(())
+    });
+    reached("a word that is not mined", &n);
+}
+
+/// A verdict that names the subject alone, in either case, is the verdict
+/// that names nobody: the same state on every word.
+#[test]
+fn conflict_verdict_of_the_subject_alone() {
+    let n = Cell::new(0);
+    each_state(|e| {
+        hit(&n);
+        let nobody = play(e.after, e.p, e.h, says(vec![]));
+        for own in [
+            e.after.txid().to_owned(),
+            e.after.txid().to_ascii_uppercase(),
+        ] {
+            prop_assert_eq!(&play(e.after, e.p, e.h, says(vec![own])), &nobody);
+        }
+        Ok(())
+    });
+    reached("a state", &n);
+}
+
+/// A node's `conflicted` verdict on `competitors`.
+fn says(competitors: Vec<TxId>) -> Input {
+    Input::Evidence(Evidence::Verdict(NodeVerdict::Conflicted { competitors }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1192,7 +1526,8 @@ fn no_run_lists_an_id_whose_only_entry_is_gone() {
             return Ok(());
         };
         hit(&n);
-        prop_assert!(!e.after.rivals().is_empty());
+        // Only a conflict that names nobody holds no record.
+        prop_assert_eq!(e.after.rivals().is_empty(), cs.is_empty());
         for id in cs {
             prop_assert!(e
                 .after
