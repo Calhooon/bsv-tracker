@@ -1808,3 +1808,29 @@ The plan named 22 properties, counting `conflictReask_only` with `conflictReask_
 The self refusal removed is caught by a property and not by the row `self_competitor_refused`: the tracked transaction of the file has no bytes, so its proof offered as a competitor's is refused by the length rule as well (`Unmeasured`, with the same re-ask), and the row, which judges the state, cannot tell the two refusals apart.
 
 Not mirrored here, each a host's: the wallet over the door (`settleR`, `relock`, `ReturnSettles`, `returnBreaksFree`), the current depth of a kept competitor's proof against the tip (for the keeper to rule), and theorem (iv) over the door, which the Lean does not state.
+
+## The take's door, a verdict's own id and the pace (2026-12-24)
+
+[SRC] bsv-stack-lean at `d97c7b2d2b2fe3035f2bdec086ac197969b03fa3`, `lean/Tracker.lean` (blob `2e9fd159fd0de8e40c889edf4d7a374d7db78d36`). `Params::recheck_conflicted` in the sections above is `Params::doors` since this change.
+
+**The rows file** (sha256 `e6c15bde3ef61f3587e9ba98c9a50f4a8fcd52044cd7c9b48c66468859b2c309`) gains two groups after the 99 rows it held, which are byte for byte as they were: `take`, 25 rows from the 20 `#guard` lines of the door (the guard of the mark is six conjuncts, one row each), and `subject`, 4 rows of `subjectAndAnother`. Three expectations are new: `hints`, `last_hint_at`, `retaken`. `tests/tracker_rows.rs` holds the rows it ran to the file's own counts and names the rows it does not spell (`leaf.4`) or that `stepRecheck_eq_step` does not cover (`w4_abort_during_a_post.3`, `returned.5`, `endedThenPresentedAgain.11`); the theorem's premise now leaves out a take on an `abandoned` word.
+
+**The properties**, 256 cases each under both machines, in `tests/recheck_properties.rs`. Each was run against the source with one arm changed, and failed:
+
+| test | the change it fails under |
+|---|---|
+| `take_recovers_abandoned` | the arm removed; the latch hears it too; a claimed block counted a take; a courier's presence not counted one |
+| `take_records_as_a_hint` | the word written with no hint on the record; the pending re-ask cleared; the record of a conflict cleared |
+| `take_recovers_no_other_dead_word` | `rejected` heard; `conflicted` heard |
+| `hand_over_never_recovers` | a hand-over raises `abandoned`; a hand-over clears its re-ask |
+| `take_recovers_once` | `EndHold` ends `announced`; `Abandon` ends `seen` |
+| `retaken_only_by_the_door` | any raise writes the mark; the door does not write it; a later conflict clears it |
+| `never_its_own_competitor` | the verdict written whole; the id compared in one case only |
+| `conflict_verdict_still_writes` | an empty list writes nothing |
+| `conflict_verdict_of_the_subject_alone` | a verdict of the subject alone writes nothing |
+
+Two of the crate's own fail the same way: `a_conflicted_row_that_lists_itself_is_read_without_itself` (the stored list read whole) and `the_named_join_never_names_the_tracked_transaction` (a unit test of `src/state.rs`: the reader and the verdict's door keep that arm out of any public road).
+
+**The compact form**, `tests/compact_golden.rs`. The version 2 goldens of 0.9.0-beta.11 stand unmoved as rows that restore; version 3 is checked as their relation (the opening byte `03`, one byte `00` at the end) and spelled whole for a retaken state and a fresh one. Every prefix, one byte too many, a mark that is no flag and version 4 are refused. A mined state whose path holds a duplicate leaf, a coinbase's one leaf and three levels each restores to the state that wrote it.
+
+**The pace**, `tests/pace_rows.rs`: the copy's sha256, its 53 rows through `pace::next_act`, its defaults, and a wait under one second refused.
