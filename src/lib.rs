@@ -6,6 +6,7 @@ mod events;
 mod evidence;
 mod hints;
 mod host;
+pub mod pace;
 mod state;
 mod tracker;
 
