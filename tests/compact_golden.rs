@@ -1467,6 +1467,86 @@ fn a_conflicted_row_that_lists_itself_is_read_without_itself() {
     }
 }
 
+/// A conflict that names nobody does not hold the word. A node's verdict that
+/// names the tracked transaction alone writes `conflicted` with no record; a
+/// competitor's checked proof joins; a reorganisation removes its block.
+/// Nobody is left standing, so the word returns to the word before the
+/// conflict, `announced`, or `unknown` for a row restored from version 1, and
+/// `retaken` stays `false`. A verdict that names another holds the word.
+#[test]
+fn a_conflict_that_names_nobody_returns_when_the_one_that_joined_is_gone() {
+    let (z, hz, gone) = z_and_its_headers();
+    let door = params().with_doors(true);
+    let word = |ids: &[String]| Word::Conflicted {
+        competitors: ids.to_vec(),
+    };
+    let verdict_of = |id: String| {
+        let mut s = State::new(hash(1));
+        s.step(&door, &hz, Input::Host(HostAction::Build)).unwrap();
+        let taken = Hint::new("arc", HintStatus::Accepted, 2);
+        s.step(&door, &hz, Input::Hint(taken)).unwrap();
+        assert_eq!(s.word(), &Word::Announced);
+        let verdict = NodeVerdict::Conflicted {
+            competitors: vec![id],
+        };
+        s.step(&door, &hz, Input::Evidence(Evidence::Verdict(verdict)))
+            .unwrap();
+        s
+    };
+    // The version 1 row of `conflicted` on the tracked transaction alone.
+    let own = format!("00{}", hash(1));
+    let version_1 = State::from_compact(&unhex(&format!("01{own}0701{own}0000000000"))).unwrap();
+    let joiner = z.txid().to_owned();
+
+    for (mut s, prior, back) in [
+        (verdict_of(hash(1)), Some(Word::Announced), Word::Announced),
+        (version_1, None, Word::Unknown),
+    ] {
+        // The verdict alone: no name, no record, and no header moves it.
+        assert_eq!(s.word(), &word(&[]));
+        assert!(s.rivals().is_empty());
+        assert_eq!(s.prior(), prior.as_ref());
+        assert!(!s.retaken());
+        let alone = s.clone();
+        for input in [chain_reorg(0), Input::Evidence(Evidence::Recheck)] {
+            s.step(&door, &gone, input).unwrap();
+        }
+        assert_eq!(s, alone);
+
+        // The competitor joins: the one name, the one entry.
+        let join = Input::Evidence(Evidence::Competitor(z.clone()));
+        s.step(&door, &hz, join).unwrap();
+        assert_eq!(s.word(), &word(std::slice::from_ref(&joiner)));
+        assert_eq!(s.rivals().len(), 1);
+        assert_eq!(s.rivals()[0].txid(), joiner);
+        assert!(s.rivals()[0].checked().is_some() && s.rivals()[0].standing());
+        assert_eq!(s.prior(), prior.as_ref());
+        assert!(!s.retaken());
+
+        // Its block is reorganised away: the word returns, unmarked.
+        s.step(&door, &gone, chain_reorg(9)).unwrap();
+        assert_eq!(s.word(), &back);
+        assert_eq!(s.rivals().len(), 1);
+        assert!(s.rivals()[0].gone());
+        assert_eq!(
+            s.reask(),
+            Some(&Reask::CompetitorGone {
+                competitors: vec![joiner.clone()]
+            })
+        );
+        assert!(!s.retaken());
+        assert_eq!(State::from_compact(&s.to_compact()), Ok(s));
+    }
+
+    // The same road from a verdict that names another: the word is held.
+    let mut held = verdict_of(hash(8));
+    let join = Input::Evidence(Evidence::Competitor(z));
+    held.step(&door, &hz, join).unwrap();
+    held.step(&door, &gone, chain_reorg(9)).unwrap();
+    assert_eq!(held.word(), &word(&[hash(8)]));
+    assert!(!held.retaken());
+}
+
 // ---------------------------------------------------------------------------
 // The paths of a stored proof
 // ---------------------------------------------------------------------------
