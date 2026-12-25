@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-26
+
 bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash is one text whatever case it was sent in (#28). A second door behind one switch: a payment the host gave up on and a broadcaster then takes is heard. When to offer a payment again, as one function. The compact form moves to version 3.
 
 ### Hosts: what a host changes
@@ -115,7 +117,7 @@ The prerelease of the rulings of the 0.9.0 line, on bsv-rs `=0.9.0-beta.12`, eac
 
 ### Hosts: what a host of the published 0.9.0-beta.10 changes to take this release (for #51, #56, #47, GHSA-jjhc-7hvh-c3hm)
 
-*The record of that day. The list to follow is the one under Unreleased, above.*
+*The record of that day. The list to follow is the one under 0.9.0, above.*
 
 **A host of 0.9.0-beta.10 changes each `Params` literal, each exhaustive match on `Word`, every call that builds a `Proof`, each exhaustive match on `CheckError` and each call of `Tracker::restore`; it may start calling one module, feeding three acts and turning on one door; and one answer moves for every host.** Every compile break below is named by the host's compiler. Three items change an answer with no compile error, and a host reads its code for each of them, since no compiler names them: a wildcard arm, or a rule that reads a word by its text, reads `handed` as whatever it says once the host feeds `HostAction::HandOver` (items 3 and 4); a transaction offered as its own competitor is refused where 0.9.0-beta.10 wrote `conflicted` (item 10); and `State`'s equality compares the measured length, the list of instances, the record and the prior word (item 11).
 
@@ -349,7 +351,7 @@ Room for the three rows of the rulings of 2026-11-17 (bsv-stack-lean `docs/RULIN
 
 ### Hosts
 
-*The record of that day. The list to follow is the one under Unreleased, above.*
+*The record of that day. The list to follow is the one under 0.9.0, above.*
 
 - A match on `HostAction`, `Reask`, `HintStatus` or `VerdictError` gains a wildcard arm that keeps and surfaces what the host does not name: a re-ask by `Reask::label`, an error as the fault it is. Never an arm that maps to `HintStatus::Unknown` or drops the value.
 - A `Verdict` built by literal becomes `Verdict::new(status)` with its other fields assigned after it.
@@ -369,7 +371,7 @@ Room for the three rows of the rulings of 2026-11-17 (bsv-stack-lean `docs/RULIN
 
 ### Hosts
 
-*The record of that day. The list to follow is the one under Unreleased, above.*
+*The record of that day. The list to follow is the one under 0.9.0, above.*
 
 - A host that writes a proof's path with bsv-rs's own writers (`proof.path().to_hex()`, `proof.path().to_binary()`) adds `?` at bsv-rs 0.9.0-beta.8 (bsv-rs #817).
 - A host that builds a path by hand (the public fields, a provider's text hashes) and hands it to `Proof::new`: a sibling that is not hex is refused there with `CheckError::InvalidProof`, before any step, so this crate sets no `Reask::ProofFailed` for it; the host treats the refusal as it treats any malformed proof. Through 0.9.0-beta.7 the same path was built and failed at the header check.

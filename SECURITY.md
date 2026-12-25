@@ -28,10 +28,9 @@ This crate has had no third-party security audit.
 
 | Line | Supported |
 |---|---|
-| 0.9.x, once 0.9.0 is released | yes, by a patch release |
-| 0.8.0 | yes, until 0.9.0 is released; then upgrade |
+| 0.9.x | yes, by a patch release |
 | The newest prerelease on `beta` | yes, in the next release from `beta` |
-| Anything older | no: upgrade |
+| Anything older, 0.8.0 among them | no: upgrade |
 
 ## What happens after a report
 
