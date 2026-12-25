@@ -889,14 +889,20 @@ impl State {
     /// suspect. A host under [`Params::doors`] that wants the
     /// record read against today's headers feeds [`Evidence::Recheck`]. A
     /// version 1 row restores with an empty record and no prior word, which
-    /// never leaves `conflicted` by a recheck; a competitor or a verdict that
-    /// joins it puts the row's own competitors on the record as named, so
-    /// they never leave either.
+    /// alone never leaves `conflicted` by a recheck; a competitor or a
+    /// verdict that joins it puts the row's own competitors on the record as
+    /// named, so they never leave either. A row that names nobody (its list
+    /// empty once read without the tracked transaction) has none to put
+    /// there: if a competitor's checked proof joins it and that block is then
+    /// reorganised away, the word returns to `unknown` under
+    /// [`Params::doors`], with [`State::retaken`] unmoved, and the host locks
+    /// the transaction's free inputs again in the same write.
     ///
     /// The tracked transaction is never its own competitor: where a stored
     /// `conflicted` word lists the state's own txid, in any case, the list
-    /// is read without it. An earlier release wrote such a row from a node's
-    /// verdict that named the transaction itself.
+    /// is read without it. A row whose record holds that txid too, as an
+    /// earlier prerelease wrote from a node's verdict that named the
+    /// transaction itself, is refused.
     ///
     /// [`State::retaken`] returns from a version 3 row; a row of version 1 or
     /// 2 was written before the take's door and restores `false`.

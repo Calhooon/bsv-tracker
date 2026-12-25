@@ -8,7 +8,7 @@
 //! the counts are the host's to keep. It is asked only while the payment has
 //! no checked proof, of its own or of a competitor.
 //!
-//! Every wait is the first wait doubled after each act that settled nothing,
+//! Every wait is the first wait doubled once for each act on the host's count,
 //! never past the longest. It runs from the host's last act on the payment
 //! or, for a taken one, from a later hint that the network holds it. A
 //! payment of the host's own, and any a broadcaster took, has no end; a
@@ -18,9 +18,9 @@
 //! [`Params::age_threshold`](crate::Params::age_threshold) is another
 //! matter: one flat threshold after which the state's own re-ask is due.
 //!
-//! The names and the meanings are those of the wallet library's
-//! `services::cadence` (bsv-wallet-toolbox-rs), and both answer the same
-//! rows: `tests/vectors/pace/reoffer_pace_vectors.json`. A host that uses
+//! The names are shared with the wallet library's `services::cadence`
+//! (bsv-wallet-toolbox-rs), and both answer the same rows:
+//! `tests/vectors/pace/reoffer_pace_vectors.json`. A host that uses
 //! this replays that file through its own mapping from its stored counts.
 //!
 //! ```
@@ -158,8 +158,10 @@ pub enum Whose {
 pub enum Standing {
     /// No broadcaster has taken it.
     Untaken {
-        /// The offers since its opening post, that one not counted, which
-        /// nobody took.
+        /// The count of re-offers nobody took, which the host feeds; the
+        /// opening post is not one. Which re-offers a host counts (one that
+        /// drew no answer among them, or not) is stated in the changelog's
+        /// Hosts list before 0.9.0 is tagged.
         offers_nobody_took: u32,
     },
     /// A broadcaster took it once, whatever any has said since.
