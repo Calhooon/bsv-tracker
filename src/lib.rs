@@ -1,10 +1,12 @@
 #![doc = include_str!("../README.md")]
 
 mod compact;
+pub mod doubts;
 mod events;
 mod evidence;
 mod hints;
 mod host;
+pub mod pace;
 mod state;
 mod tracker;
 
@@ -12,10 +14,15 @@ pub use compact::{CompactError, COMPACT_VERSION};
 pub use events::{
     decode_envelope, ChainEnvelope, ChainEvent, DecodeError, EventHeader, Outpoint, SplitTip,
 };
-pub use evidence::{CheckError, CheckedProof, Header, HeaderError, Headers, Proof};
+pub use evidence::{
+    CheckError, CheckedProof, Header, HeaderError, Headers, Proof, AMBIGUOUS_TX_LEN,
+};
 pub use hints::{Hint, HintStatus, Verdict, VerdictError};
 pub use host::{Clock, HintSource, ProofFetcher, SpendCheck};
-pub use state::{Evidence, HostAction, Input, Mined, NodeVerdict, Params, Reask, State, Word};
+pub use state::{
+    Competitor, Evidence, HandedTo, HostAction, Input, Mined, NodeVerdict, Params, Reask, State,
+    Word,
+};
 pub use tracker::{ChainUpdate, Tracker};
 
 /// The height named by a BRC-74 path.

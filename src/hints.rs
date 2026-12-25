@@ -1,9 +1,49 @@
 use crate::{Height, Timestamp, TxId};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// A broadcaster's claim reduced to the Lean hint vocabulary.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `#[non_exhaustive]` (the room made at 0.9.0-beta.9, bsv-stack-lean
+/// `docs/DECISIONS-2026-10-19.md` 28.8.1 (c)): a later minor may add a kind,
+/// so a host's match outside this crate carries a wildcard arm. A hint status
+/// is stored by its serde form and read back by it, never mapped by hand, and
+/// a status the reader refuses is surfaced, never read as
+/// [`HintStatus::Unknown`].
+///
+/// ```compile_fail,E0004
+/// use bsv_tracker::HintStatus;
+/// fn kind(status: &HintStatus) -> u8 {
+///     match status {
+///         HintStatus::Accepted => 0,
+///         HintStatus::Seen => 1,
+///         HintStatus::Mined { .. } => 2,
+///         HintStatus::StaleBlock => 3,
+///         HintStatus::Rejected { .. } => 4,
+///         HintStatus::DoubleSpend { .. } => 5,
+///         HintStatus::OrphanMempool => 6,
+///         HintStatus::Unknown => 7,
+///         HintStatus::MempoolPresent { .. } => 8,
+///     }
+/// }
+/// ```
+///
+/// **The stored form.** The serde form below is this crate's stored form of
+/// a status: an object whose key `status` holds the kind's word
+/// ([`HintStatus::label`]) and whose payload sits beside it under its
+/// field's name: `height` for `mined`, `reason` for `rejected`,
+/// `competitors` for `double_spend` (left out when there are none) and
+/// `courier` for `mempool_present` (the courier that answered, so a status
+/// sits beside a hint's own `source` in one object). So
+/// `{"status":"accepted"}`, `{"status":"mined","height":900}` and
+/// `{"status":"mempool_present","courier":"c"}`. The reader refuses a word it
+/// does not know and a kind whose payload is missing; it never reads either
+/// as [`HintStatus::Unknown`]. The tag key, the words and the field names are
+/// stable under the rule of [`HintStatus::LABELS`]: a word never changes and
+/// is never reused, and a later minor only appends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum HintStatus {
     /// The broadcaster accepted the transaction.
     Accepted,
@@ -24,6 +64,7 @@ pub enum HintStatus {
     /// The broadcaster reports a double spend.
     DoubleSpend {
         /// The competing txids the broadcaster names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         competitors: Vec<TxId>,
     },
     /// The broadcaster reports the transaction in its orphan mempool.
@@ -42,8 +83,55 @@ pub enum HintStatus {
     /// hint's re-ask. [`Verdict::into_hint`] never produces it.
     MempoolPresent {
         /// The courier that answered the presence (the host's name for it).
+        /// Its stored form's field is `courier`.
+        #[serde(rename = "courier")]
         source: String,
     },
+}
+impl HintStatus {
+    /// Every kind's word, in declaration order, which is the order of the
+    /// compact form's status tags (tag `i` is `LABELS[i]`). A word never
+    /// changes and is never reused; a later minor only appends.
+    pub const LABELS: &'static [&'static str] = &[
+        "accepted",
+        "seen",
+        "mined",
+        "stale_block",
+        "rejected",
+        "double_spend",
+        "orphan_mempool",
+        "unknown",
+        "mempool_present",
+    ];
+    /// The kind's stable word, the payload not in it: `mined` for
+    /// `Mined { height: 900 }`. It is the `status` of the stored form.
+    #[must_use]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Seen => "seen",
+            Self::Mined { .. } => "mined",
+            Self::StaleBlock => "stale_block",
+            Self::Rejected { .. } => "rejected",
+            Self::DoubleSpend { .. } => "double_spend",
+            Self::OrphanMempool => "orphan_mempool",
+            Self::Unknown => "unknown",
+            Self::MempoolPresent { .. } => "mempool_present",
+        }
+    }
+    /// `Tracker.HintStatus.isTake`: a broadcaster or a courier holds the
+    /// transaction. A claimed block is not a take: it moves no word.
+    pub(crate) fn is_take(&self) -> bool {
+        match self {
+            Self::Accepted | Self::Seen | Self::MempoolPresent { .. } => true,
+            Self::Mined { .. }
+            | Self::StaleBlock
+            | Self::Rejected { .. }
+            | Self::DoubleSpend { .. }
+            | Self::OrphanMempool
+            | Self::Unknown => false,
+        }
+    }
 }
 /// An observed hint, carrying its source and host supplied time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,7 +158,23 @@ impl Hint {
     }
 }
 /// Raw broadcaster metadata. HTTP acceptance is not chain evidence.
+///
+/// `#[non_exhaustive]` (bsv-stack-lean `docs/DECISIONS-2026-10-19.md`
+/// 28.8.1 (c)): a later minor may add a field, so a host outside this crate
+/// builds one with [`Verdict::new`] and assigns the fields after it; the
+/// four fields stay public to read and to assign.
+///
+/// ```compile_fail,E0639
+/// use bsv_tracker::Verdict;
+/// let _ = Verdict {
+///     status: "SEEN_ON_NETWORK".into(),
+///     height: None,
+///     reason: None,
+///     competitors: vec![],
+/// };
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Verdict {
     /// The `txStatus` word, trimmed and upper-cased by [`Verdict::from_arc_body`].
     pub status: String,
@@ -82,6 +186,19 @@ pub struct Verdict {
     pub competitors: Vec<TxId>,
 }
 impl Verdict {
+    /// A verdict holding `status` as given, not trimmed and not checked, with
+    /// no height, no reason and no competitors. A host assigns the other
+    /// fields after it. [`Verdict::from_arc_body`] stays the checked reader
+    /// of a broadcaster's body; this constructor checks nothing.
+    #[must_use]
+    pub fn new(status: impl Into<String>) -> Self {
+        Self {
+            status: status.into(),
+            height: None,
+            reason: None,
+            competitors: Vec::new(),
+        }
+    }
     /// Read an ARC body as metadata, checking its echoed txid and the bounded
     /// status vocabulary at bsv-rs@7bc623c. HTTP status is never consulted.
     ///
@@ -243,7 +360,25 @@ impl Verdict {
 }
 
 /// An invalid broadcaster body is a reported fault, never chain evidence.
+///
+/// `#[non_exhaustive]` (bsv-stack-lean `docs/DECISIONS-2026-10-19.md`
+/// 28.8.1 (c), the keeper's reading of 2026-11-17 17:1xZ): a later minor's
+/// reader may add a variant, so a host's match outside this crate carries a
+/// wildcard arm that reports the fault.
+///
+/// ```compile_fail,E0004
+/// use bsv_tracker::VerdictError;
+/// fn kind(error: &VerdictError) -> u8 {
+///     match error {
+///         VerdictError::Shape(_) => 0,
+///         VerdictError::TxidMismatch => 1,
+///         VerdictError::InvalidMetadata => 2,
+///         VerdictError::UnknownStatus(_) => 3,
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerdictError {
     /// The expected fields cannot be decoded.
     Shape(String),
