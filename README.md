@@ -1,10 +1,15 @@
 # bsv-tracker
 
-**0.9.0-beta.11**, a transaction evidence state machine: a prerelease of the
-`beta` line, whose tip is on **bsv-rs 0.11** (0.9.0-beta.11 itself pins
-`=0.9.0-beta.12`). The stable line is `main`, whose
-release 0.8.0 is on bsv-rs 0.8.0. crates.io carries both versions; the
-repository's Releases page has a Release for each tag.
+A transaction evidence state machine. This page describes the `beta` line,
+which becomes the next stable release, on **bsv-rs 0.11.2** or later within
+0.11. crates.io carries the stable release, 0.8.0 (on bsv-rs 0.8), and the
+newest prerelease, 0.9.0-beta.11 (on bsv-rs `=0.9.0-beta.12`); neither has the
+two doors under one switch or the pace, below. The repository's Releases page
+has a Release for each tag.
+
+A host that comes from either reads one list: "Hosts: what a host changes", at
+the top of `CHANGELOG.md`. `NORTH-STAR.md` says who the crate is for;
+`SECURITY.md` says how to report a vulnerability.
 
 The tracker owns re-asking: per transaction it keeps one of ten words, the
 evidence behind it, the hints received and the next re-ask. Checked headers and proofs
@@ -17,7 +22,16 @@ without giving this crate a network client or a periodic chain scan.
 
 ```toml
 [dependencies]
-bsv-tracker = "=0.9.0-beta.11"
+bsv-tracker = "0.8.0"
+```
+
+That is the stable release, whose own page on crates.io describes it. The code
+on this page needs the next stable release; until it is published, it builds
+on the `beta` branch:
+
+```toml
+[dependencies]
+bsv-tracker = { git = "https://github.com/Calhooon/bsv-tracker", branch = "beta" }
 ```
 
 The crate needs Rust 1.88 or newer (`rust-version` in `Cargo.toml`). Enable
@@ -169,12 +183,15 @@ The same switch opens a second door. A payment the host ended
 (`abandoned`), presented again and taken by a broadcaster (`Accepted`,
 `Seen`, a courier's `MempoolPresent`), is `announced` or `seen` again, and
 `State::retaken()` says so from then on. No other hint and no hand-over
-brings it back. `Params::doors` lists what a host owes before it turns the
-doors on: above all, it locks again, in the same write, the coins it
-released while the payment read `conflicted` or `abandoned`.
+brings it back. The changelog's Hosts list says what a host owes before it
+turns the doors on: above all, it locks again, in the same write, the coins it
+released while the payment read `conflicted` or `abandoned`. The same list
+says what a host does with an ended transaction, and what a store that several
+users share owes each of them, doors on or off.
 
 `pace::next_act` answers when a host offers an unsettled payment again,
-reads its status or ends its hold: one function that reads no clock.
+reads its status, re-asks or ends its hold, and after what wait: one function
+that reads no clock and keeps no count. The counts are the host's.
 
 ```rust
 use std::collections::BTreeMap;
@@ -251,8 +268,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 it breaks each exhaustive match until the host names it. The tenth,
 `Word::Handed`, is written only by the host's `HostAction::HandOver`, so a host
 that feeds no hand-over never sees it. `HostAction`, `Reask`, `HintStatus`,
-`VerdictError` and `Verdict` are `#[non_exhaustive]`: a later minor may add a kind, an error or a field, so a
-host's match on one of the four enums carries a wildcard arm, and a host
+`VerdictError`, `CheckError` and `Verdict` are `#[non_exhaustive]`: a later minor may add a kind, an error or a field, so a
+host's match on one of the five enums carries a wildcard arm, and a host
 builds a `Verdict` with `Verdict::new` and assigns its fields after it. That
 arm keeps and surfaces what the host does not name. A re-ask of a kind the
 host does not name is kept and surfaced by `Reask::label`, never dropped by a
@@ -368,8 +385,9 @@ and `beta`, with `msrv`, `machete` (non-blocking), `secrets` and `actionlint`
 beside them; `.github/workflows/lines.yml` runs the direction rule's check of
 each line, `main-in-beta` on `beta` and `beta-born` on `main` (every change is
 born on `beta`, `RELEASING.md`). The
-`vectors` job runs the eight chain-event envelope vectors and the ARC status
-vector by name and fails unless each one executes. Dependabot moves the
+`vectors` job runs by name the eight chain-event envelope vectors, the ARC
+status vector, the BRC-237 vector of 64 bytes and the rows of record of the
+tracker and of the doubts, and fails unless each one executes. Dependabot moves the
 stack's crates daily at 18:00Z under `.github/dependabot.yml`. `RELEASING.md`
 defines tag-based crates.io trusted publishing; `CHANGELOG.md` records
 changes. This is a published library, with host adoption controlled
