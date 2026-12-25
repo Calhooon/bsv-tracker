@@ -38,6 +38,17 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const ROWS_OF_RECORD: &str = include_str!("vectors/tracker/rows_of_record.json");
+/// The file's sha256: its own counts cannot tell a row deleted with its count
+/// lowered. A change of the file moves this line.
+const SHA256: &str = "7ab5ce6216799924e56686b11ebdac9c0579cd00ba0dc30421588ea6dad79880";
+
+/// The file, held to its sha256 at every reading.
+fn rows_file() -> Value {
+    let digest = bsv_rs::primitives::hash::sha256(ROWS_OF_RECORD.as_bytes());
+    let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(digest, SHA256, "the rows file moved");
+    serde_json::from_str(ROWS_OF_RECORD).unwrap()
+}
 
 /// The rows the crate's public items cannot spell, by name, with the reason.
 const UNSPELLABLE: [(&str, &str); 1] = [(
@@ -719,7 +730,7 @@ struct Tally {
 /// Every row of `groups` the file runs, each under its own machine (or,
 /// under `Mode::Door`, the rows of the latch through the door).
 fn replay(groups: &[&str], mode: Mode) -> Tally {
-    let file: Value = serde_json::from_str(ROWS_OF_RECORD).unwrap();
+    let file = rows_file();
     assert_eq!(file["schema"], "bsv-tracker-rows/1");
     let names = names(&file);
     let roots = roots(&file, &names);
@@ -777,26 +788,27 @@ fn replay(groups: &[&str], mode: Mode) -> Tally {
                 .push(format!("{name} ({}): {why}", text(&row["lean"]))),
         }
     }
-    if mode == Mode::AsWritten {
-        // The rows that ran, against the file's own counts, group by group
-        // and in sum.
-        let mut stated: BTreeMap<String, usize> = BTreeMap::new();
-        for group in groups {
-            let want: BTreeMap<String, usize> =
-                serde_json::from_value(file["counts"][group].clone()).unwrap();
-            let mut got = BTreeMap::new();
-            for row in file["rows"].as_array().unwrap() {
-                if row["group"] == *group {
-                    *got.entry(text(&row["machine"]).to_owned()).or_default() += 1;
-                }
-            }
-            assert_eq!(got, want, "the file's counts of {group}");
-            for (m, n) in want {
-                *stated.entry(m).or_default() += n;
+    // The rows that ran, against the file's own counts, group by group and in
+    // sum; through the door, the latch's alone.
+    let mut stated: BTreeMap<String, usize> = BTreeMap::new();
+    for group in groups {
+        let want: BTreeMap<String, usize> =
+            serde_json::from_value(file["counts"][group].clone()).unwrap();
+        let mut got = BTreeMap::new();
+        for row in file["rows"].as_array().unwrap() {
+            if row["group"] == *group {
+                *got.entry(text(&row["machine"]).to_owned()).or_default() += 1;
             }
         }
-        assert_eq!(tally.ran, stated, "the rows run");
+        assert_eq!(got, want, "the file's counts of {group}");
+        for (m, n) in want {
+            *stated.entry(m).or_default() += n;
+        }
     }
+    if mode == Mode::Door {
+        stated.retain(|m, _| m == "step");
+    }
+    assert_eq!(tally.ran, stated, "the rows run");
     tally
 }
 
@@ -853,7 +865,7 @@ fn rows_of_record_handed() {
 #[test]
 fn rows_of_record_recheck() {
     let groups = ["handed", "recheck", "leaf", "crate", "take", "subject"];
-    let file: Value = serde_json::from_str(ROWS_OF_RECORD).unwrap();
+    let file = rows_file();
     let counted: BTreeSet<&str> = file["counts"]
         .as_object()
         .unwrap()
