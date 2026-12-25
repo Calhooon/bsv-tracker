@@ -158,7 +158,8 @@ pub enum Evidence {
     /// either mode, and goes to [`Evidence::Proof`] instead. The competitor
     /// is judged by its own length, never by the tracked transaction's
     /// measure. A competitor known only by someone's word is a hint or a
-    /// node's verdict, never this.
+    /// node's verdict, never this. A host that replays its inputs keeps the
+    /// competitor's bytes, since no stated length replaces them here.
     ///
     /// A checked competitor goes on the record of the conflict
     /// ([`State::rivals`]) with its proof and its length, and the word held
@@ -530,17 +531,30 @@ pub struct Params {
     ///   hand-over moves `abandoned`, and no take moves `rejected` or
     ///   `conflicted`.
     ///
-    /// **What a host owes when it turns the doors on.** A word that comes
-    /// back spends its inputs again, so the host locks those coins again in
-    /// the same write that stores the word (an input another action has
-    /// locked stays with that action), and its offer reads
-    /// [`State::retaken`]: the change of a retaken transaction is not offered
-    /// while another live action holds one of its inputs. It delivers a take
-    /// to an `abandoned` row. It never posts an ended transaction again by
-    /// itself, and starts no timer on it but the askings for its own proof
-    /// that the changelog's Hosts list names; it still carries out any re-ask
-    /// the machine writes there (a claimed block asks for the proof). A host
-    /// that cannot do all of it leaves the doors off.
+    /// **What a host owes when it turns the doors on**, three things:
+    ///
+    /// - It delivers a take to an `abandoned` row, so it loads that row when
+    ///   a hint names it.
+    /// - When a word comes back it locks the transaction's free inputs again,
+    ///   in the same write that stores the word: after a take, and after
+    ///   every return from a conflict to a word that is neither `abandoned`
+    ///   nor `rejected`, which [`State::retaken`] does not mark. An input
+    ///   another live action has taken meanwhile stays with that action; if
+    ///   that action ends without being mined, the input passes to the
+    ///   transaction that came back while that one is live, with no moment in
+    ///   between when it is free.
+    /// - While another live action holds one of its inputs, it does not offer
+    ///   the change of a transaction that reads [`State::retaken`], or of one
+    ///   that came back from a conflict: [`State::rivals`] is not empty and
+    ///   the word is neither `conflicted` nor `mined`.
+    ///
+    /// "Another action" is any user's in the store, not only the same user's.
+    ///
+    /// The host never posts an ended transaction again by itself, and starts
+    /// no timer on it but the askings for its own proof that the changelog's
+    /// Hosts list names; it still carries out any re-ask the machine writes
+    /// there (a claimed block asks for the proof). A host that cannot do all
+    /// of it leaves the doors off.
     pub doors: bool,
 }
 impl Params {
@@ -733,10 +747,19 @@ impl State {
     /// for good.
     ///
     /// The host's offer reads it: while the transaction was `abandoned` its
-    /// inputs were free, so another live action may hold one now, and until
-    /// that action is dead or this one is mined, the change of this
-    /// transaction is not offered. It is of the hint tier, as the word it
-    /// comes with: two hosts with the same evidence may differ in it.
+    /// inputs were free, so another live action, any user's in the store, may
+    /// hold one now, and until that action is dead or this one is mined, the
+    /// change of this transaction is not offered. The host locks the inputs
+    /// that are still free again, in the same write that stores the word. It
+    /// owes both for a word that came back from a conflict too, which this
+    /// mark does not show ([`Params::doors`] has the whole list). It is of
+    /// the hint tier, as the word it comes with: two hosts with the same
+    /// evidence may differ in it.
+    ///
+    /// The compact form keeps it. A host that stores inputs and replays them
+    /// instead stores an end ([`HostAction::Abandon`],
+    /// [`HostAction::EndHold`]) in its order among the takes: a replay
+    /// without the end reads `false` here, with no other sign.
     #[must_use]
     pub fn retaken(&self) -> bool {
         self.retaken

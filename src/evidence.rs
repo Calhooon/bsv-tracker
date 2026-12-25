@@ -244,6 +244,13 @@ impl Proof {
     /// host with no length has no proof. A state that holds its own measure
     /// takes this proof only when the stated length equals it.
     ///
+    /// This road is for the tracked transaction's own proof. A competitor's
+    /// proof on a stated length is refused
+    /// ([`Evidence::Competitor`](crate::Evidence::Competitor),
+    /// [`CheckError::Unmeasured`]), so a host that replays its inputs keeps
+    /// the competitor's bytes and builds the proof from them each time
+    /// ([`Proof::new`]).
+    ///
     /// A transaction of exactly 64 bytes is never taken as proven by a merkle
     /// path: a stated length of 64 yields no proof, whatever the path. No
     /// other number is refused.
@@ -374,7 +381,12 @@ impl CheckedProof {
     pub fn proof(&self) -> &Proof {
         &self.proof
     }
-    /// The active header used at the moment of the check.
+    /// The active header used at the moment of the check, and that one for
+    /// good: a recheck that finds the same root under another header at this
+    /// height keeps the record as it is, so after a reorganisation this can
+    /// name a block that has left the chain. An invalidation is matched with
+    /// this header. A host that keys anything on the hash refreshes its own
+    /// copy when another block with the same root takes the height.
     #[must_use]
     pub fn header(&self) -> &Header {
         &self.header
