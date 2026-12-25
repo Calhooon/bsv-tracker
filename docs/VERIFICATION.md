@@ -1813,7 +1813,7 @@ Not mirrored here, each a host's: the wallet over the door (`settleR`, `relock`,
 
 [SRC] bsv-stack-lean at `d97c7b2d2b2fe3035f2bdec086ac197969b03fa3`, `lean/Tracker.lean` (blob `2e9fd159fd0de8e40c889edf4d7a374d7db78d36`). `Params::recheck_conflicted` in the sections above is `Params::doors` since this change.
 
-**The rows file** (sha256 `e6c15bde3ef61f3587e9ba98c9a50f4a8fcd52044cd7c9b48c66468859b2c309`) gains two groups after the 99 rows it held, which are byte for byte as they were: `take`, 25 rows from the 20 `#guard` lines of the door (the guard of the mark is six conjuncts, one row each), and `subject`, 4 rows of `subjectAndAnother`. Three expectations are new: `hints`, `last_hint_at`, `retaken`. `tests/tracker_rows.rs` holds the rows it ran to the file's own counts and names the rows it does not spell (`leaf.4`) or that `stepRecheck_eq_step` does not cover (`w4_abort_during_a_post.3`, `returned.5`, `endedThenPresentedAgain.11`); the theorem's premise now leaves out a take on an `abandoned` word.
+**The rows file** (sha256 `7ab5ce6216799924e56686b11ebdac9c0579cd00ba0dc30421588ea6dad79880`) gains two groups after the 99 rows it held, which are byte for byte as they were: `take`, 25 rows from the 20 `#guard` lines of the door (the guard of the mark is six conjuncts, one row each), and `subject`, 4 rows of `subjectAndAnother`. Three expectations are new: `hints`, `last_hint_at`, `retaken`. `tests/tracker_rows.rs` holds the file to that sha256 and the rows it ran, as written and through the doors, to the file's own counts and names the rows it does not spell (`leaf.4`) or that `stepRecheck_eq_step` does not cover (`w4_abort_during_a_post.3`, `returned.5`, `endedThenPresentedAgain.11`); the theorem's premise now leaves out a take on an `abandoned` word.
 
 **The properties**, 256 cases each under both machines, in `tests/recheck_properties.rs`. Each was run against the source with one arm changed, and failed:
 
@@ -1828,6 +1828,8 @@ Not mirrored here, each a host's: the wallet over the door (`settleR`, `relock`,
 | `never_its_own_competitor` | the verdict written whole; the id compared in one case only |
 | `conflict_verdict_still_writes` | an empty list writes nothing |
 | `conflict_verdict_of_the_subject_alone` | a verdict of the subject alone writes nothing |
+
+`a_conflict_that_names_nobody_returns_when_the_one_that_joined_is_gone` (`tests/compact_golden.rs`) pins the limit of a verdict that names nobody: it stands alone under a reorganisation and a recheck; a competitor's checked proof joins and its block is reorganised away; the word returns to `announced`, or to `unknown` from a version 1 row, with `retaken` false; the same road from a verdict that names another stays `conflicted`.
 
 Two of the crate's own fail the same way: `a_conflicted_row_that_lists_itself_is_read_without_itself` (the stored list read whole) and `the_named_join_never_names_the_tracked_transaction` (a unit test of `src/state.rs`: the reader and the verdict's door keep that arm out of any public road).
 
