@@ -160,8 +160,8 @@ pub enum Standing {
     Untaken {
         /// The count of re-offers nobody took, which the host feeds; the
         /// opening post is not one. Which re-offers a host counts (one that
-        /// drew no answer among them, or not) is stated in the changelog's
-        /// Hosts list before 0.9.0 is tagged.
+        /// drew no answer among them, or not) is a rule of the host's estate
+        /// and not of this crate; this release does not state it.
         offers_nobody_took: u32,
     },
     /// A broadcaster took it once, whatever any has said since.

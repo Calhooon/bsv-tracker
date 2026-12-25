@@ -126,7 +126,7 @@ A conflict that names nobody puts no competitor on the record. Alone it stands: 
 
 ## The pace of a re-offer
 
-`pace::next_act` answers when a host acts again on a payment no proof has settled. It reads no state and moves no word, so nothing here mirrors `lean/Tracker.lean`: its names and rows are shared with the wallet library (`tests/vectors/pace/README.md` names the file and the commit). The host feeds the count `offers_nobody_took`; which re-offers a host counts (one that drew no answer among them, or not) is stated in the changelog's Hosts list before 0.9.0 is tagged. `Params::age_threshold` is apart from it and unchanged.
+`pace::next_act` answers when a host acts again on a payment no proof has settled. It reads no state and moves no word, so nothing here mirrors `lean/Tracker.lean`: its names and rows are shared with the wallet library (`tests/vectors/pace/README.md` names the file and the commit). The host feeds the count `offers_nobody_took`; which re-offers a host counts (one that drew no answer among them, or not) is a rule of the host's estate and not of this crate, and this release does not state it. `Params::age_threshold` is apart from it and unchanged.
 
 ## The length of a transaction
 
