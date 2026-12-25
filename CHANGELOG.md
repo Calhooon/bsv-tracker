@@ -4,7 +4,7 @@
 
 ## [0.9.0] - 2026-12-26
 
-bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash is one text whatever case it was sent in (#28). A second door behind one switch: a payment the host gave up on and a broadcaster then takes is heard. When to offer a payment again, as one function. The compact form moves to version 3.
+bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash is one text whatever case it was sent in (#28). A second door behind one switch: a payment the host gave up on and a broadcaster then takes is heard. When to offer a payment again, as one function. The compact form moves to version 3. `serde_json` is required at 1.0.157 or later.
 
 ### Hosts: what a host changes
 
