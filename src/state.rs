@@ -536,9 +536,11 @@ pub struct Params {
     /// locked stays with that action), and its offer reads
     /// [`State::retaken`]: the change of a retaken transaction is not offered
     /// while another live action holds one of its inputs. It delivers a take
-    /// to an `abandoned` row, and neither polls an ended transaction nor posts
-    /// one again by itself. A host that cannot do all of it leaves the doors
-    /// off.
+    /// to an `abandoned` row. It never posts an ended transaction again by
+    /// itself, and starts no timer on it but the askings for its own proof
+    /// that the changelog's Hosts list names; it still carries out any re-ask
+    /// the machine writes there (a claimed block asks for the proof). A host
+    /// that cannot do all of it leaves the doors off.
     pub doors: bool,
 }
 impl Params {
