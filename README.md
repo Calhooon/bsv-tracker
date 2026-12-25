@@ -4,8 +4,7 @@ A transaction evidence state machine. This page describes the `beta` line,
 which becomes the next stable release, on **bsv-rs 0.11.2** or later within
 0.11. crates.io carries the stable release, 0.8.0 (on bsv-rs 0.8), and the
 newest prerelease, 0.9.0-beta.11 (on bsv-rs `=0.9.0-beta.12`); neither has the
-two doors under one switch or the pace, below. The repository's Releases page
-has a Release for each tag.
+two doors under one switch or the pace, below.
 
 A host that comes from either reads one list: "Hosts: what a host changes", at
 the top of `CHANGELOG.md`. `NORTH-STAR.md` says who the crate is for;
