@@ -13,8 +13,10 @@ pub struct EventHeader {
     /// The block version.
     pub version: u32,
     /// The display order hash of the parent block.
+    #[serde(deserialize_with = "lowercase")]
     pub previous_hash: Hash,
     /// The display order merkle root the header commits to.
+    #[serde(deserialize_with = "lowercase")]
     pub merkle_root: Hash,
     /// The block timestamp, in seconds.
     pub time: u32,
@@ -25,6 +27,7 @@ pub struct EventHeader {
     /// The block's height on the emitter's chain.
     pub height: Height,
     /// The display order hash of this header.
+    #[serde(deserialize_with = "lowercase")]
     pub hash: Hash,
     /// The cumulative chain work at this header, as the emitter's string.
     pub chain_work: String,
@@ -36,6 +39,7 @@ pub struct EventHeader {
 #[serde(deny_unknown_fields)]
 pub struct Outpoint {
     /// The display order txid of the transaction that created the output.
+    #[serde(deserialize_with = "lowercase")]
     pub txid: Hash,
     /// The output index within that transaction.
     pub vout: u32,
@@ -48,6 +52,7 @@ pub struct Outpoint {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SplitTip {
     /// The display order hash of this branch's witness tip.
+    #[serde(deserialize_with = "lowercase")]
     pub hash: Hash,
     /// The witness tip's height, at or above the split's `fork_height`.
     pub height: Height,
@@ -156,6 +161,7 @@ impl ChainEvent {
 enum EventFields {
     Tip {
         height: Height,
+        #[serde(deserialize_with = "lowercase")]
         hash: Hash,
         time: u32,
         header: EventHeader,
@@ -176,7 +182,7 @@ enum EventFields {
         new_tip: EventHeader,
     },
     Invalidated {
-        #[serde(rename = "blockHash")]
+        #[serde(rename = "blockHash", deserialize_with = "lowercase")]
         block_hash: Hash,
     },
     Frozen {
@@ -187,12 +193,14 @@ enum EventFields {
         tip: EventHeader,
     },
     Split {
+        #[serde(deserialize_with = "lowercase_key")]
         key: String,
         #[serde(rename = "forkHeight")]
         fork_height: Height,
         tips: [SplitTip; 2],
     },
     SplitResolved {
+        #[serde(deserialize_with = "lowercase_key")]
         key: String,
         #[serde(rename = "forkHeight")]
         fork_height: Height,
@@ -220,6 +228,24 @@ impl<'de> Deserialize<'de> for ChainEvent {
         let value = serde_json::Value::deserialize(deserializer)?;
         decode_value(value).map_err(serde::de::Error::custom)
     }
+}
+
+/// A hash, root or txid of an event, lowercased as it is decoded: one hash is
+/// one text to every comparison after it, whatever case the feed sent.
+fn lowercase<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Hash, D::Error> {
+    let mut hash = Hash::deserialize(deserializer)?;
+    hash.make_ascii_lowercase();
+    Ok(hash)
+}
+
+/// A split's key: the ancestor's hash after `split:` is lowercased, the
+/// prefix never, since a key that spells it otherwise is refused.
+fn lowercase_key<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let key = String::deserialize(deserializer)?;
+    Ok(match key.strip_prefix("split:") {
+        Some(hash) => format!("split:{}", hash.to_ascii_lowercase()),
+        None => key,
+    })
 }
 
 /// The flat chain-event envelope: version 1 from rust-chaintracks@a62f9ed,
@@ -289,6 +315,12 @@ impl std::error::Error for DecodeError {}
 
 /// Pure decoding, with the version gated before the shape, independent of JSON
 /// key order. Unknown fields, kinds and versions are reported errors.
+///
+/// Each hash, root and txid, and the hash in a split's key, is read in either
+/// case and lowercased before the event's fields are compared; `chainWork` is
+/// kept as sent. An event a host builds by hand passes no decoder and keeps
+/// the text it was given; the tracker, a state and the doubts read its hashes
+/// in either case.
 ///
 /// # Errors
 ///

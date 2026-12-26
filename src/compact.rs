@@ -1,17 +1,38 @@
 //! The compact byte form of one [`State`](crate::State) (bsv-stack-lean #92).
 //!
-//! Version 1, every field in order:
+//! Version 3, every field in order, which [`State::to_compact`] writes:
 //!
 //! | field | encoding |
 //! | --- | --- |
-//! | version | one byte, `1` |
+//! | version | one byte, `3` |
 //! | txid | an id |
-//! | word | a tag byte (`0` unknown, `1` built, `2` announced, `3` seen, `4` mined, `5` stale, `6` rejected and its reason, `7` conflicted and its ids, `8` abandoned) |
+//! | word | a tag byte (`0` unknown, `1` built, `2` announced, `3` seen, `4` mined, `5` stale, `6` rejected and its reason, `7` conflicted and its ids, `8` abandoned, `9` handed) |
 //! | evidence | `0`, or `1` and the checked proof's txid (an id), path, header hash and root (ids), root (an id) and depth (a varint) |
 //! | suspect | `0` or `1` |
 //! | hints | a varint count, then each hint, the newest at the front |
 //! | last hint time | `0`, or `1` and a varint |
-//! | re-ask | `0`, or `1` and a tag byte (`0` reorg, `1` fork, `2` hint, `3` proof failed, `4` recheck, `5` age, `6` spend) and its payload |
+//! | re-ask | `0`, or `1` and a tag byte (`0` reorg, `1` fork, `2` hint, `3` proof failed, `4` recheck, `5` age, `6` spend, `7` reannounce, `8` competitor gone and its ids) and its payload |
+//! | instances | a varint count, then each instance (a string) and the time of its hand-over (a varint), in [`State::handed_to`]'s order |
+//! | competitors | a varint count, then each competitor of [`State::rivals`], the newest at the front: its txid (an id), its length (`0`, or `1` and a varint), its checked proof (`0`, or `1` and the record as the evidence field writes it) and its mark (`0` standing, `1` gone) |
+//! | prior word | `0`, or `1` and the word held when the conflict began ([`State::prior`]), as the word field writes it |
+//! | tx length | `0`: the host never handed the transaction's bytes. Or `1` and a varint: the transaction's measured length in bytes ([`State::tx_len`]) |
+//! | retaken | `0` or `1` ([`State::retaken`]) |
+//!
+//! Version 2 is version 3 without its last field. Version 1 is version 2
+//! without its last four fields, with no word tag `9` and no re-ask tags `7`
+//! and `8`. The reader reads all three: a version 2 row restores with
+//! `retaken` false, and a version 1 row with that, no instance, no
+//! competitor, no prior word and no measured length.
+//!
+//! The tracked transaction is never its own competitor. A `conflicted` word
+//! of any version whose list holds the state's own txid, in any case, is
+//! read without it: an earlier release listed it when a node's verdict did.
+//!
+//! The length is a measure, never absence: a length of zero is `01 00`. A
+//! transaction of exactly 64 bytes is never taken as proven by a merkle path,
+//! so a length of 64 beside a stored proof is refused
+//! ([`CompactError::Evidence`] holding [`CheckError::AmbiguousLength`]); a
+//! length of 64 with no stored proof is read, as a state measured at 64.
 //!
 //! A varint is unsigned LEB128 in its shortest form. A string is a varint
 //! length and its UTF-8 bytes. An id is `0` and 32 raw bytes when the text is
@@ -20,22 +41,56 @@
 //! payload), its observed time (a varint) and its verdict (`0`, or `1` and the
 //! status, the optional height, the optional reason and the competitor ids).
 //! A path is its block height, a varint count of levels, and per level a
-//! varint count of leaves, each an offset (a varint), a flag byte (`1`
-//! duplicate, `2` txid, `4` a hash follows) and the hash (an id).
+//! varint count of leaves, each an offset (a varint) and a flag byte: `1` a
+//! duplicate, with nothing after it; `4` a hash, or `6` a txid, with its 32
+//! bytes after it (an id).
 //!
 //! The decoder accepts only the bytes the encoder writes: a non-canonical
 //! varint, an id written as text that has the raw form, a flag outside its set
-//! or trailing bytes are each refused.
+//! or trailing bytes are each refused. One text is still read that is no
+//! longer written: a leaf's or a header's hash of 64 hex digits in upper case,
+//! which an earlier release kept as the host gave it, restores in lower case.
+//! Refused too, as [`CompactError::Malformed`]: a leaf whose flags are
+//! none of those three, so one with no hash that is not a duplicate and a
+//! duplicate with a hash (`leaf flags`); a leaf's hash that is not 64 hex
+//! digits (`leaf hash`);
+//! word tag `9` or re-ask tag `7` or `8` under version 1 (`word tag`,
+//! `re-ask tag`); a `handed` word with no instance
+//! (`handed word with no instance`); an instance named twice
+//! (`instance named twice`); instances beside a word that holds none, any word
+//! but `handed` and `conflicted` whose prior word is `handed`
+//! (`instances beside a word that holds none`); `conflicted` whose prior
+//! word is `handed` with no instance, whose return would be `handed` with
+//! none (`conflicted from handed with no instance`); a prior word that is
+//! `mined` or `conflicted`, which no run writes (`prior word`); a competitor's
+//! checked proof with no length (`competitor's proof with no length`); a
+//! length beside a competitor with no proof (`named competitor with a
+//! length`); and a competitor with no proof marked gone, which has no root
+//! to lose (`named competitor marked gone`). As [`CompactError::Evidence`]: a
+//! competitor that is the tracked transaction, its id in any case, or whose
+//! proof is another transaction's ([`CheckError::TxidMismatch`]); a
+//! competitor's length of 64 ([`CheckError::AmbiguousLength`]); and a
+//! competitor's record that does not hold together. The record restores exactly, its competitors not marked
+//! suspect; its stored proofs are read back as records, never checked against
+//! headers.
+//!
+//! [`State::to_compact`]: crate::State::to_compact
+//! [`State::rivals`]: crate::State::rivals
+//! [`State::prior`]: crate::State::prior
+//! [`State::handed_to`]: crate::State::handed_to
+//! [`State::tx_len`]: crate::State::tx_len
+//! [`State::retaken`]: crate::State::retaken
 
 use crate::{
-    CheckError, CheckedProof, Header, Height, Hint, HintStatus, Proof, Reask, Timestamp, TxId,
-    Verdict, Word,
+    CheckError, CheckedProof, Competitor, HandedTo, Header, Height, Hint, HintStatus, Proof, Reask,
+    Timestamp, TxId, Verdict, Word, AMBIGUOUS_TX_LEN,
 };
-use bsv_rs::transaction::{MerklePath, MerklePathLeaf};
+use bsv_rs::transaction::{MerkleHash, MerklePath, MerklePathLeaf, Txid};
 use std::fmt;
 
 /// The version byte [`State::to_compact`](crate::State::to_compact) writes.
-pub const COMPACT_VERSION: u8 = 1;
+/// [`State::from_compact`](crate::State::from_compact) reads it, `1` and `2`.
+pub const COMPACT_VERSION: u8 = 3;
 
 /// Bytes [`State::from_compact`](crate::State::from_compact) refuses. A
 /// refusal restores nothing; the host re-tracks the transaction.
@@ -50,8 +105,10 @@ pub enum CompactError {
     /// A tag, flag, varint, id or string the encoder never writes.
     Malformed(&'static str),
     /// The stored proof record does not hold together: its path does not
-    /// reduce, it names another transaction, or its root differs from its
-    /// header's. Nothing here consults the host's headers.
+    /// reduce, it names another transaction, its root differs from its
+    /// header's, or it stands beside a measured length of 64 bytes
+    /// ([`CheckError::AmbiguousLength`]). Nothing here consults the host's
+    /// headers.
     Evidence(CheckError),
 }
 impl fmt::Display for CompactError {
@@ -71,6 +128,13 @@ pub(crate) struct Parts {
     pub hints: Vec<Hint>,
     pub last_hint_at: Option<Timestamp>,
     pub reask: Option<Reask>,
+    pub handed_to: Vec<HandedTo>,
+    pub rivals: Vec<Competitor>,
+    pub prior: Option<Word>,
+    /// None for a version 1 row and for a state the host never measured.
+    pub tx_len: Option<u64>,
+    /// False for a row of version 1 or 2.
+    pub retaken: bool,
 }
 
 pub(crate) struct Fields<'a> {
@@ -81,24 +145,18 @@ pub(crate) struct Fields<'a> {
     pub hints: &'a [Hint],
     pub last_hint_at: Option<Timestamp>,
     pub reask: Option<&'a Reask>,
+    pub handed_to: &'a [HandedTo],
+    pub rivals: &'a [Competitor],
+    pub prior: Option<&'a Word>,
+    pub tx_len: Option<u64>,
+    pub retaken: bool,
 }
 
 pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
     let mut w = Writer(vec![COMPACT_VERSION]);
     w.id(fields.txid);
     w.word(fields.word);
-    match fields.evidence {
-        None => w.byte(0),
-        Some(checked) => {
-            w.byte(1);
-            w.id(checked.proof().txid());
-            w.path(checked.proof().path());
-            w.id(&checked.header().hash);
-            w.id(&checked.header().merkle_root);
-            w.id(checked.root());
-            w.varint(checked.depth());
-        }
-    }
+    w.option(fields.evidence, Writer::checked);
     w.flag(fields.suspect);
     w.len(fields.hints.len());
     for hint in fields.hints {
@@ -112,37 +170,41 @@ pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
             w.reask(reask);
         }
     }
+    w.len(fields.handed_to.len());
+    for held in fields.handed_to {
+        w.string(&held.instance);
+        w.varint(held.at);
+    }
+    // The record of the conflict, the newest at the front, and the prior word.
+    w.len(fields.rivals.len());
+    for rival in fields.rivals {
+        w.id(rival.txid());
+        w.option(rival.tx_len(), Writer::varint);
+        w.option(rival.checked(), Writer::checked);
+        w.flag(rival.gone());
+    }
+    w.option(fields.prior, Writer::word);
+    w.option(fields.tx_len, Writer::varint);
+    w.flag(fields.retaken);
     w.0
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
-    let mut r = Reader(bytes);
+    let mut r = Reader { bytes, version: 0 };
     let version = r.byte()?;
-    if version != COMPACT_VERSION {
+    if !(1..=COMPACT_VERSION).contains(&version) {
         return Err(CompactError::UnknownVersion(version));
     }
+    r.version = version;
     let txid = r.id()?;
     if txid != txid.to_ascii_lowercase() {
         return Err(CompactError::Malformed("txid not lowercase"));
     }
-    let word = r.word()?;
-    let evidence = if r.flag()? {
-        let proof_txid = r.id()?;
-        let path = r.path()?;
-        let header = Header {
-            hash: r.id()?,
-            merkle_root: r.id()?,
-        };
-        let root = r.id()?;
-        let depth = r.varint()?;
-        let proof = Proof::new(proof_txid, path).map_err(CompactError::Evidence)?;
-        if proof.txid() != txid {
-            return Err(CompactError::Evidence(CheckError::TxidMismatch));
-        }
-        Some(CheckedProof::restored(proof, header, root, depth).map_err(CompactError::Evidence)?)
-    } else {
-        None
-    };
+    let mut word = r.word()?;
+    if let Some(Word::Conflicted { competitors }) = &mut word {
+        competitors.retain(|id| !id.eq_ignore_ascii_case(&txid));
+    }
+    let evidence = r.option(|r| r.checked(&txid))?;
     let suspect = r.flag()?;
     let count = r.count()?;
     let mut hints = Vec::with_capacity(count);
@@ -151,8 +213,62 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
     }
     let last_hint_at = r.option(Reader::varint)?;
     let reask = r.option(Reader::reask)?;
-    if !r.0.is_empty() {
+    let mut handed_to: Vec<HandedTo> = vec![];
+    let mut rivals = vec![];
+    let mut prior = None;
+    let mut tx_len = None;
+    if version >= 2 {
+        let count = r.count()?;
+        for _ in 0..count {
+            let instance = r.string()?;
+            let at = r.varint()?;
+            if handed_to.iter().any(|h| h.instance == instance) {
+                return Err(CompactError::Malformed("instance named twice"));
+            }
+            handed_to.push(HandedTo::new(instance, at));
+        }
+        let count = r.count()?;
+        for _ in 0..count {
+            rivals.push(r.competitor(&txid)?);
+        }
+        prior = match r.option(Reader::word)? {
+            None => None,
+            // No run writes `mined` or `conflicted` as the word a conflict
+            // began from.
+            Some(None | Some(Word::Conflicted { .. })) => {
+                return Err(CompactError::Malformed("prior word"));
+            }
+            Some(Some(word)) => Some(word),
+        };
+        tx_len = r.option(Reader::varint)?;
+    }
+    let retaken = version >= 3 && r.flag()?;
+    if !r.bytes.is_empty() {
         return Err(CompactError::TrailingBytes);
+    }
+    // A transaction of exactly 64 bytes is never taken as proven by a merkle
+    // path: the encoder never writes that length beside a stored proof.
+    if tx_len == Some(AMBIGUOUS_TX_LEN) && evidence.is_some() {
+        return Err(CompactError::Evidence(CheckError::AmbiguousLength));
+    }
+    // The instances stand beside `handed`, and beside `conflicted` whose
+    // conflict began from `handed` (kept for its return), which holds one.
+    match (&word, handed_to.is_empty()) {
+        (Some(Word::Handed), true) => {
+            return Err(CompactError::Malformed("handed word with no instance"));
+        }
+        (Some(Word::Conflicted { .. }), true) if prior == Some(Word::Handed) => {
+            return Err(CompactError::Malformed(
+                "conflicted from handed with no instance",
+            ));
+        }
+        (Some(Word::Handed), _) | (_, true) => {}
+        (Some(Word::Conflicted { .. }), _) if prior == Some(Word::Handed) => {}
+        _ => {
+            return Err(CompactError::Malformed(
+                "instances beside a word that holds none",
+            ))
+        }
     }
     Ok(Parts {
         txid,
@@ -162,6 +278,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         hints,
         last_hint_at,
         reask,
+        handed_to,
+        rivals,
+        prior,
+        tx_len,
+        retaken,
     })
 }
 
@@ -224,6 +345,7 @@ impl Writer {
         match word {
             Word::Unknown => self.byte(0),
             Word::Built => self.byte(1),
+            Word::Handed => self.byte(9),
             Word::Announced => self.byte(2),
             Word::Seen => self.byte(3),
             // The checked proof is the evidence field; a mined word shares it.
@@ -240,6 +362,15 @@ impl Writer {
             Word::Abandoned => self.byte(8),
         }
     }
+    /// A checked proof: its txid, path, header hash and root, root and depth.
+    fn checked(&mut self, checked: &CheckedProof) {
+        self.id(checked.proof().txid());
+        self.path(checked.proof().path());
+        self.id(&checked.header().hash);
+        self.id(&checked.header().merkle_root);
+        self.id(checked.root());
+        self.varint(checked.depth());
+    }
     fn path(&mut self, path: &MerklePath) {
         self.height(path.block_height);
         self.len(path.path.len());
@@ -247,12 +378,15 @@ impl Writer {
             self.len(level.len());
             for leaf in level {
                 self.varint(leaf.offset);
-                let flags = u8::from(leaf.duplicate)
-                    | (u8::from(leaf.txid) << 1)
-                    | (u8::from(leaf.hash.is_some()) << 2);
+                let hash = leaf.hash();
+                let flags = u8::from(leaf.is_duplicate())
+                    | (u8::from(leaf.is_txid()) << 1)
+                    | (u8::from(hash.is_some()) << 2);
                 self.byte(flags);
-                if let Some(hash) = &leaf.hash {
-                    self.id(hash);
+                if let Some(hash) = hash {
+                    // An id in its raw form: the bytes in text order.
+                    self.byte(0);
+                    self.0.extend_from_slice(&hash.to_display_bytes());
                 }
             }
         }
@@ -314,23 +448,32 @@ impl Writer {
             Reask::Recheck => self.byte(4),
             Reask::Age => self.byte(5),
             Reask::Spend => self.byte(6),
+            Reask::Reannounce => self.byte(7),
+            Reask::CompetitorGone { competitors } => {
+                self.byte(8);
+                self.ids(competitors);
+            }
         }
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+struct Reader<'a> {
+    bytes: &'a [u8],
+    /// The version byte read, which decides the tags the reader takes.
+    version: u8,
+}
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], CompactError> {
-        if n > self.0.len() {
+        if n > self.bytes.len() {
             return Err(CompactError::Truncated);
         }
-        let (head, rest) = self.0.split_at(n);
-        self.0 = rest;
+        let (head, rest) = self.bytes.split_at(n);
+        self.bytes = rest;
         Ok(head)
     }
     fn byte(&mut self) -> Result<u8, CompactError> {
-        let (&b, rest) = self.0.split_first().ok_or(CompactError::Truncated)?;
-        self.0 = rest;
+        let (&b, rest) = self.bytes.split_first().ok_or(CompactError::Truncated)?;
+        self.bytes = rest;
         Ok(b)
     }
     fn flag(&mut self) -> Result<bool, CompactError> {
@@ -365,7 +508,7 @@ impl Reader<'_> {
     /// remaining bytes is refused before anything is allocated.
     fn count(&mut self) -> Result<usize, CompactError> {
         let n = usize::try_from(self.varint()?).map_err(|_| CompactError::Truncated)?;
-        if n > self.0.len() {
+        if n > self.bytes.len() {
             return Err(CompactError::Truncated);
         }
         Ok(n)
@@ -415,6 +558,7 @@ impl Reader<'_> {
         Ok(Some(match self.byte()? {
             0 => Word::Unknown,
             1 => Word::Built,
+            9 if self.version >= 2 => Word::Handed,
             2 => Word::Announced,
             3 => Word::Seen,
             4 => return Ok(None),
@@ -429,6 +573,52 @@ impl Reader<'_> {
             _ => return Err(CompactError::Malformed("word tag")),
         }))
     }
+    /// A checked proof of `txid`, read back with [`Proof::record`] and held
+    /// together by `CheckedProof::restored`, never checked against headers.
+    fn checked(&mut self, txid: &str) -> Result<CheckedProof, CompactError> {
+        let proof_txid = self.id()?;
+        let path = self.path()?;
+        let header = Header {
+            hash: self.id()?,
+            merkle_root: self.id()?,
+        };
+        let root = self.id()?;
+        let depth = self.varint()?;
+        let proof = Proof::record(&proof_txid, path).map_err(CompactError::Evidence)?;
+        if proof.txid() != txid {
+            return Err(CompactError::Evidence(CheckError::TxidMismatch));
+        }
+        CheckedProof::restored(proof, header, root, depth).map_err(CompactError::Evidence)
+    }
+    /// One competitor of the record of a conflict on the state of `tracked`:
+    /// its txid, its length, its checked proof and its mark.
+    fn competitor(&mut self, tracked: &str) -> Result<Competitor, CompactError> {
+        let txid = self.id()?;
+        // An id that is not lower case is stored as text, so it is compared
+        // in any case: a spelling never carries the tracked txid past here.
+        if txid.eq_ignore_ascii_case(tracked) {
+            return Err(CompactError::Evidence(CheckError::TxidMismatch));
+        }
+        let tx_len = self.option(Self::varint)?;
+        let checked = self.option(|r| r.checked(&txid))?;
+        let gone = self.flag()?;
+        match (&checked, tx_len) {
+            (Some(_), None) => {
+                return Err(CompactError::Malformed("competitor's proof with no length"));
+            }
+            (None, Some(_)) => {
+                return Err(CompactError::Malformed("named competitor with a length"));
+            }
+            (Some(_), Some(AMBIGUOUS_TX_LEN)) => {
+                return Err(CompactError::Evidence(CheckError::AmbiguousLength));
+            }
+            (None, None) if gone => {
+                return Err(CompactError::Malformed("named competitor marked gone"));
+            }
+            _ => {}
+        }
+        Ok(Competitor::restored(txid, tx_len, checked, gone))
+    }
     fn path(&mut self) -> Result<MerklePath, CompactError> {
         let block_height = self.height()?;
         let levels = self.count()?;
@@ -438,20 +628,18 @@ impl Reader<'_> {
             let mut level = Vec::with_capacity(n);
             for _ in 0..n {
                 let offset = self.varint()?;
-                let flags = self.byte()?;
-                if flags & !0b111 != 0 {
-                    return Err(CompactError::Malformed("leaf flags"));
-                }
-                let hash = if flags & 4 == 0 {
-                    None
-                } else {
-                    Some(self.id()?)
-                };
-                level.push(MerklePathLeaf {
-                    offset,
-                    hash,
-                    txid: flags & 2 != 0,
-                    duplicate: flags & 1 != 0,
+                let malformed = |_| CompactError::Malformed("leaf hash");
+                level.push(match self.byte()? {
+                    1 => MerklePathLeaf::new_duplicate(offset),
+                    4 => {
+                        let hash = MerkleHash::from_hex(&self.id()?).map_err(malformed)?;
+                        MerklePathLeaf::new(offset, hash)
+                    }
+                    6 => {
+                        let txid = Txid::from_hex(&self.id()?).map_err(malformed)?;
+                        MerklePathLeaf::new_txid(offset, txid)
+                    }
+                    _ => return Err(CompactError::Malformed("leaf flags")),
                 });
             }
             path.push(level);
@@ -514,6 +702,10 @@ impl Reader<'_> {
             4 => Reask::Recheck,
             5 => Reask::Age,
             6 => Reask::Spend,
+            7 if self.version >= 2 => Reask::Reannounce,
+            8 if self.version >= 2 => Reask::CompetitorGone {
+                competitors: self.ids()?,
+            },
             _ => return Err(CompactError::Malformed("re-ask tag")),
         })
     }
@@ -537,4 +729,70 @@ fn raw_id(s: &str) -> Option<[u8; 32]> {
         *out = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
     Some(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Writer;
+    use crate::{Hint, HintStatus, Reask};
+
+    /// The tag the compact writer gives a status, read from its leading byte.
+    fn status_tag(status: &HintStatus) -> usize {
+        let mut w = Writer(Vec::new());
+        w.status(status);
+        usize::from(w.0[0])
+    }
+    fn reask_tag(reask: &Reask) -> usize {
+        let mut w = Writer(Vec::new());
+        w.reask(reask);
+        usize::from(w.0[0])
+    }
+
+    #[test]
+    fn hint_status_labels_are_the_compact_tag_order() {
+        let every = [
+            HintStatus::Accepted,
+            HintStatus::Seen,
+            HintStatus::Mined { height: 1 },
+            HintStatus::StaleBlock,
+            HintStatus::Rejected { reason: "r".into() },
+            HintStatus::DoubleSpend {
+                competitors: vec![],
+            },
+            HintStatus::OrphanMempool,
+            HintStatus::Unknown,
+            HintStatus::MempoolPresent { source: "c".into() },
+        ];
+        assert_eq!(every.len(), HintStatus::LABELS.len());
+        let mut tags: Vec<usize> = every.iter().map(status_tag).collect();
+        for status in &every {
+            assert_eq!(HintStatus::LABELS[status_tag(status)], status.label());
+        }
+        tags.sort_unstable();
+        assert_eq!(tags, (0..HintStatus::LABELS.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn reask_labels_are_the_compact_tag_order() {
+        let every = [
+            Reask::Reorg { fork_height: 1 },
+            Reask::Fork { height: 1 },
+            Reask::Hint(Hint::new("s", HintStatus::Accepted, 0)),
+            Reask::ProofFailed { height: 1 },
+            Reask::Recheck,
+            Reask::Age,
+            Reask::Spend,
+            Reask::Reannounce,
+            Reask::CompetitorGone {
+                competitors: vec![],
+            },
+        ];
+        assert_eq!(every.len(), Reask::LABELS.len());
+        let mut tags: Vec<usize> = every.iter().map(reask_tag).collect();
+        for reask in &every {
+            assert_eq!(Reask::LABELS[reask_tag(reask)], reask.label());
+        }
+        tags.sort_unstable();
+        assert_eq!(tags, (0..Reask::LABELS.len()).collect::<Vec<_>>());
+    }
 }

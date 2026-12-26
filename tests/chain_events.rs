@@ -436,3 +436,301 @@ fn split_shapes_mirror_the_emitter_relationship_checks() {
     at_fork["tips"][1]["height"] = json!(965_876);
     assert!(decode_envelope(&serde_json::to_vec(&at_fork).unwrap()).is_ok());
 }
+
+/// Upper-cases every other run of 64 hex digits of a pinned event, the first
+/// one when `upper`, so one hash is written in two cases in one body.
+fn mix_cases(wire: &str, mut upper: bool) -> String {
+    let mut out = String::new();
+    let mut rest = wire;
+    while !rest.is_empty() {
+        let run = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if run == 64 {
+            if upper {
+                out.push_str(&rest[..64].to_ascii_uppercase());
+            } else {
+                out.push_str(&rest[..64]);
+            }
+            upper = !upper;
+            rest = &rest[64..];
+        } else {
+            out.push_str(&rest[..run.max(1)]);
+            rest = &rest[run.max(1)..];
+        }
+    }
+    out
+}
+
+/// The event with its cumulative works lowercased: they are kept as sent.
+fn works_lowered(event: &ChainEvent) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(o) => {
+                for (name, v) in o.iter_mut() {
+                    match v {
+                        Value::String(s) if name == "chainWork" => s.make_ascii_lowercase(),
+                        v => walk(v),
+                    }
+                }
+            }
+            Value::Array(a) => a.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut v = serde_json::to_value(event).unwrap();
+    walk(&mut v);
+    v
+}
+
+/// Issue 28: every hash, root and txid is lowercased as it is decoded, before
+/// the fields are compared, so an event that mixes cases is the event.
+#[test]
+fn an_event_that_mixes_cases_decodes_as_its_lowercase_form() {
+    for wire in [
+        include_str!("vectors/chain_events/tip.json"),
+        include_str!("vectors/chain_events/fork.json"),
+        include_str!("vectors/chain_events/reorg.json"),
+        include_str!("vectors/chain_events/invalidated.json"),
+        include_str!("vectors/chain_events/frozen.json"),
+        include_str!("vectors/chain_events/tip_age.json"),
+        include_str!("vectors/chain_events/split.json"),
+        include_str!("vectors/chain_events/split_resolved.json"),
+    ] {
+        let plain = decode_envelope(wire.as_bytes()).unwrap();
+        assert_ne!(mix_cases(wire, true), wire);
+        // Both phases, so each field is upper in one of the two.
+        for body in [mix_cases(wire, true), mix_cases(wire, false)] {
+            let event = decode_envelope(body.as_bytes()).unwrap();
+            assert_eq!(works_lowered(&event), works_lowered(&plain), "{body}");
+        }
+    }
+}
+
+/// The comparisons run on the lowered text: two tips that are one hash in two
+/// cases are one tip, and a tip whose hash is another is still refused.
+#[test]
+fn a_hash_in_another_case_is_the_same_hash_and_never_a_second_tip() {
+    let tip: Value = serde_json::from_str(include_str!("vectors/chain_events/tip.json")).unwrap();
+    let mut upper = tip.clone();
+    upper["hash"] = json!(tip["hash"].as_str().unwrap().to_ascii_uppercase());
+    assert_eq!(
+        decode_envelope(upper.to_string().as_bytes()),
+        decode_envelope(tip.to_string().as_bytes())
+    );
+    let mut other = tip.clone();
+    other["hash"] = json!("AB".repeat(32));
+    rejects_shape(&other);
+
+    for wire in [
+        include_str!("vectors/chain_events/fork.json"),
+        include_str!("vectors/chain_events/split.json"),
+    ] {
+        let mut one: Value = serde_json::from_str(wire).unwrap();
+        let field = if one["kind"] == "fork" {
+            "competingTips"
+        } else {
+            "tips"
+        };
+        one[field][1]["hash"] = json!(one[field][0]["hash"].as_str().unwrap().to_ascii_uppercase());
+        rejects_shape(&one);
+    }
+    // The prefix of a split's key is no hash: it is never lowered into shape.
+    let mut key: Value =
+        serde_json::from_str(include_str!("vectors/chain_events/split_resolved.json")).unwrap();
+    key["key"] = json!(key["key"].as_str().unwrap().to_ascii_uppercase());
+    rejects_shape(&key);
+}
+
+/// The block of an invalidation in every pair of cases: as the host's headers
+/// write its hash, and as an event does, decoded from the feed and built by
+/// hand (which no decoder lowercases).
+fn invalidations_in_any_case() -> Vec<(String, ChainEvent)> {
+    let block = "ab".repeat(32);
+    let mut out = vec![];
+    for held in [block.clone(), block.to_ascii_uppercase()] {
+        for fed in [block.clone(), block.to_ascii_uppercase()] {
+            let row = json!({"v": 1, "kind": "invalidated", "blockHash": fed});
+            let decoded = decode_envelope(row.to_string().as_bytes()).unwrap();
+            out.push((held.clone(), decoded));
+            out.push((held.clone(), ChainEvent::Invalidated { block_hash: fed }));
+        }
+    }
+    out
+}
+
+/// An invalidation finds the word checked against its block whatever case the
+/// host's headers and the event write the block's hash in: by the tracker's
+/// index, and by a state stepped alone.
+#[test]
+fn an_invalidation_finds_its_block_in_any_case() {
+    for (held, event) in invalidations_in_any_case() {
+        let txid = hash(1);
+        let p = proof(&txid, 10, 2);
+        let mut h = TestHeaders::default();
+        h.insert(&p, 10);
+        h.headers.get_mut(&10).unwrap().hash.clone_from(&held);
+        let mut t = Tracker::new(params());
+        t.apply(&txid, &h, Input::Evidence(Evidence::Proof(p)))
+            .unwrap();
+        let mut alone = t.get(&txid).unwrap().clone();
+        mined(&alone, 10);
+        h.move_root(10, 11);
+        step(
+            &mut alone,
+            &h,
+            Input::Evidence(Evidence::Chain(event.clone())),
+        );
+        assert_eq!(alone.word(), &Word::Stale, "alone: {held} {event:?}");
+        let updates = t.on_chain(&h, event.clone());
+        assert_eq!(updates.len(), 1, "tracker: {held} {event:?}");
+        assert_eq!(t.get(&txid).unwrap().word(), &Word::Stale);
+    }
+}
+
+/// The same for a competitor's block under the recheck of `conflicted`.
+#[test]
+fn an_invalidation_finds_a_competitors_block_in_any_case() {
+    let door = params().with_doors(true);
+    for (held, event) in invalidations_in_any_case() {
+        let txid = hash(1);
+        let rival = competitor(7, 10, 2);
+        let mut h = TestHeaders::default();
+        h.insert(&rival, 10);
+        h.headers.get_mut(&10).unwrap().hash.clone_from(&held);
+        let mut t = Tracker::new(door.clone());
+        t.apply(&txid, &h, Input::Evidence(Evidence::Competitor(rival)))
+            .unwrap();
+        let mut alone = t.get(&txid).unwrap().clone();
+        assert!(matches!(alone.word(), Word::Conflicted { .. }));
+        h.move_root(10, 11);
+        alone
+            .step(&door, &h, Input::Evidence(Evidence::Chain(event.clone())))
+            .unwrap();
+        assert_eq!(alone.word(), &Word::Unknown, "alone: {held} {event:?}");
+        let updates = t.on_chain(&h, event.clone());
+        assert_eq!(updates.len(), 1, "tracker: {held} {event:?}");
+        assert_eq!(t.get(&txid).unwrap().word(), &Word::Unknown);
+    }
+}
+
+/// The header at `height` with its root in upper case: the same block, as a
+/// host's other header source may write it.
+fn upper_root(h: &mut TestHeaders, height: u32) {
+    let root = &mut h.headers.get_mut(&height).unwrap().merkle_root;
+    let upper = root.to_ascii_uppercase();
+    assert_ne!(*root, upper);
+    *root = upper;
+}
+
+/// A proof checks against a header whose root is in upper case, and the
+/// record keeps the root in lower case, so its row restores.
+#[test]
+fn a_proof_checks_against_a_root_in_any_case() {
+    let txid = hash(1);
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    upper_root(&mut h, 10);
+    let root = p.root().unwrap();
+    assert_eq!(h.check(p.clone()).unwrap().header().merkle_root, root);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    mined(&s, 10);
+    mined(&State::from_compact(&s.to_compact()).unwrap(), 10);
+}
+
+/// A recheck that reads the same root in upper case leaves the word `mined`.
+#[test]
+fn a_recheck_reads_a_root_in_any_case() {
+    let txid = hash(1);
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    upper_root(&mut h, 10);
+    step(&mut s, &h, Input::Evidence(Evidence::Recheck));
+    mined(&s, 10);
+}
+
+/// A competitor whose root the headers still carry, in upper case, is not
+/// gone: the word stays `conflicted`.
+#[test]
+fn a_competitor_whose_root_is_in_another_case_still_stands() {
+    let door = params().with_doors(true);
+    let rival = competitor(7, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&rival, 10);
+    let mut s = State::new(hash(1));
+    s.step(&door, &h, Input::Evidence(Evidence::Competitor(rival)))
+        .unwrap();
+    upper_root(&mut h, 10);
+    s.step(&door, &h, Input::Evidence(Evidence::Recheck))
+        .unwrap();
+    assert!(matches!(s.word(), Word::Conflicted { .. }), "{s:?}");
+    assert!(s.rivals()[0].standing());
+}
+
+/// The spend guard passes a word whose root the headers carry in upper case.
+#[test]
+fn the_spend_guard_reads_a_root_in_any_case() {
+    let txid = hash(1);
+    let p = proof(&txid, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::new(&txid);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    upper_root(&mut h, 10);
+    let ds = doubts::Doubts::cold(10);
+    assert_eq!(
+        doubts::spendable_eff(&params(), &h, &ds, None, &s),
+        Ok(true)
+    );
+}
+
+/// The builder's test passes a path whose root the headers carry in upper
+/// case.
+#[test]
+fn the_builders_test_reads_a_root_in_any_case() {
+    let p = proof(&hash(1), 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    h.tip = 11;
+    upper_root(&mut h, 10);
+    let ds = doubts::Doubts::cold(11);
+    assert_eq!(doubts::may_enter(&h, &ds, &p), Ok(true));
+}
+
+/// A split a host builds by hand with its whole key in upper case, the prefix
+/// too, is closed by the feed's `splitResolved` row, and the other way about.
+#[test]
+fn a_split_key_built_by_hand_closes_in_any_case() {
+    let upper = |event: ChainEvent| match event {
+        ChainEvent::Split {
+            key,
+            fork_height,
+            tips,
+        } => ChainEvent::Split {
+            key: key.to_ascii_uppercase(),
+            fork_height,
+            tips,
+        },
+        ChainEvent::SplitResolved { key, fork_height } => ChainEvent::SplitResolved {
+            key: key.to_ascii_uppercase(),
+            fork_height,
+        },
+        other => other,
+    };
+    let open = decode_envelope(include_bytes!("vectors/chain_events/split.json")).unwrap();
+    let close =
+        decode_envelope(include_bytes!("vectors/chain_events/split_resolved.json")).unwrap();
+    let cold = doubts::Doubts::cold(1);
+    for (open, close) in [
+        (open.clone(), close.clone()),
+        (upper(open.clone()), close.clone()),
+        (open, upper(close)),
+    ] {
+        let held = doubts::raw(&open, &cold);
+        assert_eq!(held.splits().len(), 1);
+        assert!(doubts::raw(&close, &held).splits().is_empty(), "{open:?}");
+    }
+}
