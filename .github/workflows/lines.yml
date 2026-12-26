@@ -26,8 +26,9 @@ concurrency:
 
 env:
   # The commit of main the rule is read from: main-in-beta reads main's commits after it. Here
-  # the merge base of main and beta, where the lines parted, so nothing main holds is waived.
-  MAIN_BASELINE: 86f193b82eee01cfe9455ffaa29df1c1d033950a
+  # the merge commit of the cut of 0.9.0 (RELEASING.md, point 16 (f)): everything main held at
+  # the cut is on beta, so nothing main holds is waived.
+  MAIN_BASELINE: 9aa29ce8d7fd2f8b06404693ca0482e1f7451796
 
 jobs:
   main-in-beta:
