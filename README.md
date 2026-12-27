@@ -119,6 +119,32 @@ those are is the crate's. The tracker performs
 pure transitions and indexed event handling. It does not fetch proofs, select
 the active header chain or run a script evaluator on the host's behalf.
 
+Four more duties are the host's, on the spend guard, the hints and the pace:
+
+- Allow a received coin from `seen` on, and never below it. For `unknown`,
+  `built`, `handed`, `announced`, `seen` and `abandoned` the spend guard
+  (`doubts::spendable_eff`, `doubts::spendable_c`) answers what the host's own
+  `AppRule` answers and reads no header. So for a coin of a payment the host
+  received, its rule allows `seen`, a node's word (the earliest node's is
+  enough), and none of the other five, by the host's default and by an
+  action's own flag alike: a broadcaster's "accepted" is `announced`, and it
+  is not a node's word. What the rule allows for the host's own change is the
+  host's to choose.
+- Feed a broadcaster's body that names no txid only as the answer to the
+  request the host made for that transaction. `Verdict::from_arc_body` refuses
+  a body that names another txid (`VerdictError::TxidMismatch`) and reads one
+  that names none as being about the txid the host passed.
+- Feed a repeated hint once: an answer already fed and delivered again is not
+  fed again. Every hint is kept, on `State::hints()` and in the stored row,
+  and a hint fed again is entered again.
+- Count, in `offers_nobody_took` of `pace::Standing`, one for each re-offer
+  that a broadcaster answered and did not take. The opening post is not
+  counted; an error for the call, a timeout or silence is "could not look" and
+  counts for nothing. A received payment's hold ends after eight such offers
+  (`OfferPace::received_offers`, by default). One whose instances never answer
+  is offered at the wait it has reached and has no end of its own: the host's
+  retire is its end.
+
 ## Broadcaster hints
 
 `Verdict::from_arc_body` reads an ARC body as metadata and never consults the

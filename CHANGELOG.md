@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Hosts: what a host changes
+
+- **The list of host obligations states four duties** (`README.md`, "Evidence and host obligations"; no code changes). A host's rule allows a received coin from `seen` on, and never on `announced` or below. A broadcaster's body that names no txid is fed only as the answer to the request the host made for that transaction. A repeated hint is fed once. And the count `offers_nobody_took` is one for each re-offer that a broadcaster answered and did not take: the opening post is not counted, and an error for the call, a timeout or silence is "could not look" and counts for nothing (#80).
+
 ## [0.9.0] - 2026-12-26
 
 bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash is one text whatever case it was sent in (#28). A second door behind one switch: a payment the host gave up on and a broadcaster then takes is heard. When to offer a payment again, as one function. The compact form moves to version 3. `serde_json` is required at 1.0.157 or later.
