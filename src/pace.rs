@@ -158,10 +158,10 @@ pub enum Whose {
 pub enum Standing {
     /// No broadcaster has taken it.
     Untaken {
-        /// The count of re-offers nobody took, which the host feeds; the
-        /// opening post is not one. Which re-offers a host counts (one that
-        /// drew no answer among them, or not) is a rule of the host's estate
-        /// and not of this crate; this release does not state it.
+        /// The host's count, one for each re-offer that a broadcaster
+        /// answered and did not take: the opening post is not counted, and an
+        /// error for the call, a timeout or silence is "could not look" and
+        /// counts for nothing.
         offers_nobody_took: u32,
     },
     /// A broadcaster took it once, whatever any has said since.
