@@ -3,8 +3,8 @@ name: ci
 # The machine gate. The job ids below are the status-check contexts that branch
 # protection on main requires (test, fmt, clippy, vectors, wasm32); renaming a
 # job removes its context and blocks every PR until the protection is updated.
-# The lint bar's jobs (msrv, machete, secrets, actionlint) are not required
-# contexts until the keeper adds them; machete stays non-blocking.
+# The lint bar's jobs (msrv, machete, secrets, actionlint) and bsv-rs-0-11 are
+# not required contexts until the keeper adds them; machete stays non-blocking.
 # Every action is pinned by commit sha; the tag it was read at is in the comment.
 on:
   pull_request:
@@ -58,6 +58,36 @@ jobs:
         run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -Dwarnings
+
+  # The low end of the bsv-rs range in Cargo.toml (#113). The committed lock
+  # holds the high end, which the test job runs; here the lock moves to the
+  # lowest version the range allows, and the whole suite runs again.
+  bsv-rs-0-11:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ubuntu-bsv-rs-0-11-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ubuntu-bsv-rs-0-11-
+
+      - name: Move the lock to bsv-rs 0.11.2
+        run: cargo update -p bsv-rs --precise 0.11.2
+
+      - name: Run the tests
+        run: cargo test --locked
 
   fmt:
     runs-on: ubuntu-latest
@@ -200,11 +230,18 @@ jobs:
         run: cargo build --locked --target wasm32-unknown-unknown --features wasm
 
   # The declared rust-version builds (bsv-stack-lean #139). Keep the toolchain
-  # equal to rust-version in Cargo.toml; a move of one moves the other.
+  # equal to rust-version in Cargo.toml; a move of one moves the other. Each end
+  # of the bsv-rs range has its own lowest Rust (#113): the committed lock, with
+  # bsv-rs 0.12, is checked at 1.89, and the declared 1.88 with bsv-rs 0.11.
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust 1.89
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+        with:
+          toolchain: "1.89"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
@@ -230,8 +267,14 @@ jobs:
             exit 1
           fi
 
+      - name: Check the committed lock at bsv-rs 0.12's lowest Rust
+        run: cargo +1.89 check --locked --all-targets
+
+      - name: Move the lock to bsv-rs 0.11.2
+        run: cargo update -p bsv-rs --precise 0.11.2
+
       - name: Check at the MSRV
-        run: cargo check --locked --all-targets
+        run: cargo +1.88 check --locked --all-targets
 
   # Unused dependencies (bsv-stack-lean #137). Non-blocking until the keeper
   # makes it a required check; the tool is pinned by version and its lock.
