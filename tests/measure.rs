@@ -300,7 +300,7 @@ fn measure_after_birth() {
     assert_eq!(s.evidence(), None);
     assert_eq!(s.word(), before.word());
     assert_eq!(s.reask(), before.reask());
-    assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 10 }));
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 10 }));
     assert_eq!(s.tx_len(), Some(AMBIGUOUS_TX_LEN));
 
     // A length that is not 64, on each of the ten words: `tx_len` is set and

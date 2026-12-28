@@ -288,9 +288,9 @@ fn pinned_reorg_keeps_the_inclusive_height_routing_and_evidence_record() {
         updates.iter().map(|u| u.txid.clone()).collect::<Vec<_>>(),
         [hash(101), hash(102)]
     );
-    for update in &updates {
+    for (update, height) in updates.iter().zip([101, 102]) {
         assert_eq!(update.result, Ok(()));
-        assert_eq!(update.reask, Some(Reask::Reorg { fork_height: 101 }));
+        assert_eq!(update.reask, Some(Reask::Reorg { height }));
         assert_eq!(tracker.get(&update.txid).unwrap().word(), &Word::Stale);
     }
     for (index, height) in (100..=102).enumerate() {

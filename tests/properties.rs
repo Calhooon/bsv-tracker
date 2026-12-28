@@ -336,7 +336,7 @@ fn stale_iff_header_inactive() {
                             prop_assert_eq!(after, &old);
                         } else {
                             prop_assert_eq!(after.word(), &Word::Stale);
-                            let reorg = Reask::Reorg { fork_height };
+                            let reorg = Reask::Reorg { height };
                             prop_assert_eq!(after.reask(), Some(&reorg));
                         }
                     }

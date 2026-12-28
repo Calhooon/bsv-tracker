@@ -380,9 +380,11 @@ pub enum Reask {
     /// proof. After a chain event a host fetches only for these, a few a pass;
     /// the pacing is the host's.
     Reorg {
-        /// The reorg's fork height when a reorg's recheck found the root
-        /// moved; otherwise the mined height (an invalidation, a recheck).
-        fork_height: Height,
+        /// The height the word was mined at, where the stored proof's root
+        /// is no longer the active header's; never a reorg's fork height. A
+        /// re-ask stored by 0.9.0 or earlier may hold that fork height, and
+        /// is read as it was stored.
+        height: Height,
     },
     /// A fork, or a version-2 split, at or below the mined height; the word
     /// is suspect. A split reuses this re-ask with its `forkHeight`: the host's
@@ -443,7 +445,7 @@ impl Reask {
         "competitor_gone",
     ];
     /// The kind's stable word, the payload not in it: `reorg` for
-    /// `Reorg { fork_height: 10 }`, `hint` for any `Hint(_)`.
+    /// `Reorg { height: 10 }`, `hint` for any `Hint(_)`.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
@@ -1183,7 +1185,7 @@ impl State {
             Input::Evidence(Evidence::Competitor(proof)) => self.on_competitor(headers, proof)?,
             Input::Evidence(Evidence::Chain(event)) => self.on_chain(headers, &event)?,
             Input::Evidence(Evidence::Verdict(verdict)) => self.on_verdict(verdict),
-            Input::Evidence(Evidence::Recheck) => self.recheck(headers, None)?,
+            Input::Evidence(Evidence::Recheck) => self.recheck(headers)?,
         }
         Ok(())
     }
@@ -1444,13 +1446,9 @@ impl State {
     /// The local recheck: the stored proof's root against the active header's
     /// root at the word's height, a header read and never a fetch. Equal, the
     /// word stands and the marks clear; different, the word is stale with
-    /// [`Reask::Reorg`] at `fork_height` (the word's height when none is
-    /// given); no header, the word stands with [`Reask::Recheck`].
-    fn recheck<H: Headers + ?Sized>(
-        &mut self,
-        headers: &H,
-        fork_height: Option<Height>,
-    ) -> Result<(), CheckError> {
+    /// [`Reask::Reorg`] at the word's height, whatever event asked; no
+    /// header, the word stands with [`Reask::Recheck`].
+    fn recheck<H: Headers + ?Sized>(&mut self, headers: &H) -> Result<(), CheckError> {
         let Word::Mined(mined) = &self.word else {
             return Ok(());
         };
@@ -1461,7 +1459,7 @@ impl State {
                 self.suspect = false;
                 self.reask = None;
             }
-            Ok(Some(_)) => self.stale(fork_height.unwrap_or(height)),
+            Ok(Some(_)) => self.stale(height),
             Ok(None) => {
                 self.reask = Some(Reask::Recheck);
                 return Err(CheckError::Unavailable(height));
@@ -1474,10 +1472,10 @@ impl State {
         Ok(())
     }
 
-    fn stale(&mut self, fork_height: Height) {
+    fn stale(&mut self, height: Height) {
         self.word = Word::Stale;
         self.suspect = false;
-        self.reask = Some(Reask::Reorg { fork_height });
+        self.reask = Some(Reask::Reorg { height });
     }
 
     /// A chain event names the words to recheck; only the headers move one.
@@ -1499,7 +1497,7 @@ impl State {
         event: &ChainEvent,
     ) -> Result<(), CheckError> {
         match event {
-            ChainEvent::Tip { .. } if self.suspect => self.recheck(headers, None)?,
+            ChainEvent::Tip { .. } if self.suspect => self.recheck(headers)?,
             ChainEvent::Fork { height, .. } if self.word.height().is_some_and(|h| *height <= h) => {
                 self.suspect = true;
                 self.reask = Some(Reask::Fork { height: *height });
@@ -1508,7 +1506,7 @@ impl State {
                 if self.word.height().is_some_and(|h| *fork_height <= h) =>
             {
                 self.suspect = true;
-                self.recheck(headers, Some(*fork_height))?;
+                self.recheck(headers)?;
             }
             // A split is an observation, not a reorg: the service still answers
             // its most-work chain and depth is the host's (bsv-stack-lean
@@ -1525,11 +1523,11 @@ impl State {
             ChainEvent::SplitResolved { fork_height, .. }
                 if self.suspect && self.word.height().is_some_and(|h| *fork_height <= h) =>
             {
-                self.recheck(headers, None)?;
+                self.recheck(headers)?;
             }
             ChainEvent::Invalidated { block_hash } if self.checked_against(block_hash) => {
                 self.suspect = true;
-                self.recheck(headers, None)?;
+                self.recheck(headers)?;
             }
             _ => {}
         }

@@ -660,7 +660,7 @@ fn a_restored_mined_word_is_rechecked_before_it_counts() {
     let mut s = State::from_compact(&bytes).unwrap();
     step(&mut s, &moved, Input::Evidence(Evidence::Recheck));
     assert_eq!(s.word(), &Word::Stale);
-    assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 10 }));
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 10 }));
     assert_eq!(
         s.evidence(),
         State::from_compact(&bytes).unwrap().evidence()

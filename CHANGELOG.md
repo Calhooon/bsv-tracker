@@ -6,8 +6,13 @@ The age clock counts from the last hint that moved the word. A state holds one r
 
 ### Hosts: what a host changes
 
+**What stops compiling**
+
+- **`Reask::Reorg { fork_height }` is `Reask::Reorg { height }`**: a host that names the field changes one word (#111).
+
 **What answers differently, with no compile error**
 
+- **`Reask::Reorg` names the height the word was mined at**, whatever event found its root gone. After a reorganization it named the fork's height: a word mined at 105 and a reorganization from 100 read 100 and now reads 105. A host that shows or pins that number moves it (#111).
 - **`State::last_hint_at` moves only when the word does.** A hint that leaves the word where it was restarts nothing, however often it is heard, so `Reask::Age` falls due one `Params::age_threshold` after the hint that moved the word. A return from a conflict empties the clock (`None`). `HostAction::Tick` on an `announced` or `seen` word with no clock starts it at the tick's time and writes no re-ask then; a tick never moves a set clock. A host that pins the times or ticks of a re-ask in its own tests moves those pins (#111).
 - **`Reask::Age` stands only beside `announced` and `seen`, and `Reask::Reannounce` only beside `handed`.** A competitor's checked proof and a node's verdict clear either; a broadcaster's take of a `handed` word, and the discharge of its last instance, clear a `Reannounce`. A host with an arm for a `Reannounce` that names no instance can remove it (#111).
 - **`HostAction::SpendAttempt` writes `Reask::Spend` on `mined` and `conflicted` alone**, and leaves every other state as it was, its pending re-ask with it. A host that waited for `Reask::Spend` on another word asks its spend guard there and waits for nothing (#111).
@@ -25,6 +30,7 @@ The age clock counts from the last hint that moved the word. A state holds one r
 
 - **The compact form is version 4, and it cannot be rolled back.** It is version 3 with one field after it, the time of `State::unsaid_at`: one byte more for a state with none. This release reads versions 1 to 4; a release that reads only up to version 3 refuses a version 4 row (`CompactError::UnknownVersion`), so a host that has stored one cannot go back without tracking that transaction again. A row of version 1, 2 or 3 restores to the word, the evidence and, but for the next item, the clock it held, with `unsaid_at` `None`: a `seen` word restored so is open to a replacement only once a later hint un-says a `seen` (#111).
 - **A row stored by 0.9.0 after a return from a conflict waits one threshold from its first tick.** 0.9.0 kept the clock through the return. A row of version 1, 2 or 3 whose word is `announced` or `seen`, and whose record of competitors is not empty with every one marked gone, loads with no clock: the first tick starts it and leaves the pending re-ask, and `Reask::Age` and a replacement wait one threshold from there. A word raised by a hint after its return loads the same way: at most one threshold's delay (#111).
+- **A `Reask::Reorg` stored by 0.9.0 or earlier keeps the number it was stored with**, which after a reorganization is the fork's height and not the word's. Its place and encoding are the same. A host that needs the word's own height reads `State::evidence`, whose proof a `stale` word keeps (#111).
 - **A stored `Age` beside a word that is not `announced` or `seen`, and a stored `Reannounce` beside a word that is not `handed`, are dropped as a row is loaded**, whatever its version. A host that keeps the re-ask in a column of its own does the same when it loads (#111).
 - **A host whose own store merges two rows and raises a word by it** empties that word's clock and its `unsaid_at` in the same write, or carries the hints of the row it took the word from; the next tick starts the clock. A host that keeps its own columns adds one for `unsaid_at`, empty by default (#111).
 

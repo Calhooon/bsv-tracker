@@ -228,7 +228,7 @@ fn fork_tip_recheck_and_invalidation_retain_the_evidence_record() {
     );
     assert_eq!(s.word(), &Word::Stale);
     assert_eq!(s.evidence(), saved.as_ref());
-    assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 10 }));
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 10 }));
 }
 
 #[test]

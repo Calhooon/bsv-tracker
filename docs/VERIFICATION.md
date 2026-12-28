@@ -1853,6 +1853,8 @@ Two of the crate's own fail the same way: `a_conflicted_row_that_lists_itself_is
 
 **The properties**, 256 cases each, in `tests/recheck_properties.rs`: `ageOnly_runRecheck`, `reannounceOnly_runRecheck`, `unmovedWordFallsDue`, `return_empties_clock`, `unsaidAt_only_by_unsaying`, `replacement_refused_and_kept`.
 
+**The height a `Reask::Reorg` names** is the word's own, as `recheck` writes it (line 587): `a_reorg_from_below_re_asks_at_the_words_own_height` (`tests/reorg_by_root.rs`; mined at 105, a reorganization from 100) read 100 before the change. No row of record moved: the two that hold the number, `staleU.2` and `staleU.4`, have the word and the fork both at 101. A number 0.9.0 stored is read as stored (`a_stored_reorg_reads_the_number_it_holds`).
+
 [X] Sixteen faults planted in `src/state.rs`, one at a time and reverted after, the full suite run each time:
 
 | the fault | the tests that failed |

@@ -38,11 +38,27 @@ fn a_reorg_whose_new_branch_moves_the_root_makes_the_word_stale() {
     let updates = tracker.on_chain(&h, reorg(99));
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].result, Ok(()));
-    assert_eq!(updates[0].reask, Some(Reask::Reorg { fork_height: 99 }));
+    assert_eq!(updates[0].reask, Some(Reask::Reorg { height: 100 }));
     let s = tracker.get(&hash(100)).unwrap();
     assert_eq!(s.word(), &Word::Stale);
     assert!(!s.suspect());
     assert_eq!(s.evidence(), saved.as_ref());
+}
+
+/// `Tracker.recheck` under `Tracker.onReorg`: the re-ask names the height the
+/// stored proof stopped holding at, the word's own, and never the fork's.
+#[test]
+fn a_reorg_from_below_re_asks_at_the_words_own_height() {
+    let mut h = TestHeaders::default();
+    let mut tracker = tracker_at(&mut h, &[105]);
+    h.move_root(105, 300);
+    let updates = tracker.on_chain(&h, reorg(100));
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].reask, Some(Reask::Reorg { height: 105 }));
+    let s = tracker.get(&hash(105)).unwrap();
+    assert_eq!(s.word(), &Word::Stale);
+    assert_eq!(s.reask(), updates[0].reask.as_ref());
+    assert_eq!(s.evidence().unwrap().height(), 105);
 }
 
 #[test]
@@ -139,7 +155,7 @@ fn an_invalidation_of_the_checked_header_rechecks_by_the_root() {
         },
     );
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0].reask, Some(Reask::Reorg { fork_height: 100 }));
+    assert_eq!(updates[0].reask, Some(Reask::Reorg { height: 100 }));
     assert_eq!(tracker.get(&hash(100)).unwrap().word(), &Word::Stale);
 
     // The same root still active at the height: the word stands.
@@ -265,7 +281,7 @@ fn the_latch_selects_no_conflicted_word_and_moves_none() {
         [vec![m], vec![m], vec![m], vec![], vec![], vec![m], vec![]]
     );
     assert_eq!(states[0].word(), &Word::Stale);
-    assert_eq!(states[0].reask(), Some(&Reask::Reorg { fork_height: 99 }));
+    assert_eq!(states[0].reask(), Some(&Reask::Reorg { height: 100 }));
     assert_eq!(
         states[1].word(),
         &Word::Conflicted {
