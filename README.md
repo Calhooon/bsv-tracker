@@ -159,7 +159,10 @@ and the pace:
   the post on a checked path alone. A claimed block with no path that checks still
   posts. Read every answer against the transaction's id: an answer about
   another transaction is no answer. For a transaction its user never told the
-  wallet to send, the host names no instance, so the act only asks.
+  wallet to send, the host names no instance, so the act only asks. Once due,
+  `Reask::Age` is written again at every tick until the word moves, since an
+  answer that moves nothing no longer restarts the clock: a host paces its own
+  act and does not post at every tick.
 - Count, in `offers_nobody_took` of `pace::Standing`, one for each re-offer
   that a broadcaster answered and did not take. The opening post is not
   counted; an error for the call, a timeout or silence is "could not look" and
