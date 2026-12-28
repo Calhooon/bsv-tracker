@@ -401,14 +401,17 @@ pub enum Reask {
     /// one age threshold old. The host carries it out as one act: it asks for
     /// the proof by the transaction's id, then posts the bytes once to each
     /// instance it names, unless the ask brought a path of this transaction
-    /// that checks against its headers. `Tracker.Reask.age`.
+    /// that checks against its headers. It stands beside those two words and
+    /// no other. `Tracker.Reask.age`.
     Age,
     /// The host is about to spend; recheck before it does.
     Spend,
     /// A `Handed` word whose oldest hand-over is one age threshold old: post
     /// the bytes again to each instance of [`State::handed_to`]. Never a proof
-    /// request, and never [`Reask::Age`]; the next
-    /// [`HostAction::HandOver`] clears it. `Tracker.Reask.reannounce`.
+    /// request, and never [`Reask::Age`]. It stands beside `Handed` and no
+    /// other word: the next [`HostAction::HandOver`] clears it, and so does
+    /// every input that takes the word out of `Handed`.
+    /// `Tracker.Reask.reannounce`.
     Reannounce,
     /// Every competitor's root is gone from the host's headers: the
     /// `conflicted` word has returned to the word held before the conflict
@@ -719,7 +722,9 @@ impl State {
     pub fn last_hint_at(&self) -> Option<Timestamp> {
         self.last_hint_at
     }
-    /// The next re-ask, which the host must execute and feed back.
+    /// The next re-ask, which the host must execute and feed back. There is
+    /// one slot and it holds the newest: a host carries out a pending re-ask
+    /// before it feeds the next input, since a step may replace it.
     #[must_use]
     pub fn reask(&self) -> Option<&Reask> {
         self.reask.as_ref()
@@ -1129,10 +1134,12 @@ impl State {
         }
         // A hint that moves the word empties the list (`Tracker.onHint`): a
         // take is not unsaid by another instance's silence.
-        // It starts the age clock too; a hint that leaves the word where it
+        // One that takes a `Handed` word clears a pending `Reannounce`: an
+        // instance holds the bytes. It starts the age clock too; a hint that leaves the word where it
         // was restarts nothing (`Tracker.NoUnmovingHintsDelay`).
         if self.word != before {
             self.handed_to.clear();
+            self.clear_reannounce();
             self.last_hint_at = Some(hint.observed);
         }
         if !agrees(&self.word, &hint.status) {
@@ -1206,7 +1213,18 @@ impl State {
             self.handed_to.retain(|h| h.instance != instance);
             if self.handed_to.is_empty() {
                 self.word = Word::Built;
+                self.clear_reannounce();
             }
+        }
+    }
+
+    /// `Tracker.clearAge` and `Tracker.clearReannounce`: evidence took the
+    /// word out of the host's and the hint tiers and writes no re-ask of its
+    /// own. The two acts that post go with the word they were owed on; every
+    /// other pending re-ask stays.
+    fn clear_posts(&mut self) {
+        if matches!(self.reask, Some(Reask::Age | Reask::Reannounce)) {
+            self.reask = None;
         }
     }
 
@@ -1281,8 +1299,8 @@ impl State {
     /// `Tracker.onCompetitor`, in order: the tracked txid itself is refused
     /// (a competitor is another transaction); then the competitor's own
     /// length, read from its bytes and never the tracked transaction's
-    /// measure; then the header check. A checked competitor writes
-    /// `Conflicted` with itself at the front and goes on the record with its
+    /// measure; then the header check. A checked competitor clears a
+    /// pending `Age` or `Reannounce` and writes `Conflicted` with itself at the front and goes on the record with its
     /// proof and length, the word of this moment kept as the prior word when
     /// the conflict begins, unless the word is `Mined`, whose proof is
     /// re-asked instead. The list of instances is untouched.
@@ -1327,6 +1345,7 @@ impl State {
                     self.rivals = vec![entry];
                     self.prior = Some(before);
                 }
+                self.clear_posts();
                 Ok(())
             }
             Err(error) => {
@@ -1575,8 +1594,8 @@ impl State {
         matches!(&self.word, Word::Mined(m) if m.checked().header().hash.eq_ignore_ascii_case(block_hash))
     }
 
-    /// `Tracker.onVerdict`: a `Mined` word re-asks its proof. Else
-    /// `Rejected` writes its word, empties the list of instances and leaves
+    /// `Tracker.onVerdict`: a `Mined` word re-asks its proof. Else a pending
+    /// `Age` or `Reannounce` is cleared, and `Rejected` writes its word, empties the list of instances and leaves
     /// the record and the prior word; `Conflicted` writes its competitors at
     /// the front, puts them on the record with no proof (no root rechecks
     /// them) and keeps the prior word as a competitor's proof does.
@@ -1589,6 +1608,7 @@ impl State {
             self.reask = Some(Reask::Recheck);
             return;
         }
+        self.clear_posts();
         match verdict {
             // `Tracker.verdictHanded`: `rejected` empties the list,
             // `conflicted` keeps it.

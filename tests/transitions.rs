@@ -658,7 +658,7 @@ fn handed_arm_hand_over_leaves_abandoned_whole_and_writes_no_other_word() {
     step(&mut a, &h, hint(HintStatus::Accepted, 70));
     assert_eq!(a.word(), &Word::Announced);
     assert!(a.handed_to().is_empty());
-    assert_eq!(a.reask(), Some(&Reask::Reannounce));
+    assert_eq!(a.reask(), None);
     step(&mut a, &h, hand("b", 71));
     assert_eq!(a.word(), &Word::Announced);
     assert!(a.handed_to().is_empty());
