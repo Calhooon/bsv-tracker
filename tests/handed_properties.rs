@@ -1,6 +1,6 @@
 //! The word `handed`'s theorems as randomized statements, each test named
 //! for the Lean theorem it mirrors: `lean/Tracker.lean` of bsv-stack-lean at
-//! `a7ef91de`, the section "The word `handed`" and the statements it names,
+//! `66c54151`, the section "The word `handed`" and the statements it names,
 //! as they stand there (`docs/VERIFICATION.md`, "The word `handed`'s tests of
 //! record", is the table). 256 reproducible cases per test, using an explicit
 //! ChaCha seed and no failure persistence, network, clock or storage, as

@@ -1,7 +1,8 @@
 //! The recheck of `conflicted`'s theorems as randomized statements, each test
 //! named for the Lean theorem it mirrors: `lean/Tracker.lean` of
-//! bsv-stack-lean at `a7ef91de`, the section "The recheck of `conflicted`"
-//! and the statements it names, as they stand there (`docs/VERIFICATION.md`,
+//! bsv-stack-lean at `66c54151`, the section "The recheck of `conflicted`"
+//! and the statements it names, those of the age clock and of the re-asks
+//! beside it among them, as they stand there (`docs/VERIFICATION.md`,
 //! "The recheck of `conflicted`'s tests of record", is the table). 256
 //! reproducible cases per test, using an explicit ChaCha seed and no failure
 //! persistence, network, clock or storage, as `tests/properties.rs`. No case
