@@ -302,7 +302,10 @@ pub enum HostAction {
     Abandon,
     /// The host is about to spend an output of the transaction.
     SpendAttempt,
-    /// The host's clock reads this time.
+    /// The host's clock reads this time. On an `Announced` or `Seen` word with
+    /// no clock ([`State::last_hint_at`]) it starts the clock and asks
+    /// nothing; else it writes [`Reask::Age`], or [`Reask::Reannounce`] on a
+    /// `Handed` word, where one age threshold has passed.
     Tick(Timestamp),
     /// The bytes are about to leave for the named instance, at the host's
     /// time `at`: fed, and its result stored, before the post leaves. From
@@ -708,8 +711,10 @@ impl State {
     }
     /// The age clock (`Tracker.State.lastHintAt`): the time of the hint that
     /// last moved the word. A hint that leaves the word where it was restarts
-    /// nothing, whatever it says and however often it is heard. The name is
-    /// older than the rule and is kept.
+    /// nothing, whatever it says and however often it is heard. A return from
+    /// a conflict empties it, and a tick that finds an `Announced` or `Seen`
+    /// word with no clock starts it at its own time. The name is older than
+    /// the rule and is kept.
     #[must_use]
     pub fn last_hint_at(&self) -> Option<Timestamp> {
         self.last_hint_at
@@ -1049,8 +1054,9 @@ impl State {
     /// competitor gone: the word returns to the word held before the
     /// conflict ([`State::prior`]), a `Seen` as `Announced`, with
     /// [`Reask::CompetitorGone`] naming the word's competitors, the record
-    /// kept with its marks, the suspect mark cleared, and the instances kept
-    /// only when the word returned to is `Handed`. A standing competitor
+    /// kept with its marks, the suspect mark cleared, the age clock emptied
+    /// ([`State::last_hint_at`]), and the instances kept only when the word
+    /// returned to is `Handed`. A standing competitor
     /// unanswered: `Conflicted` on the standing ones with [`Reask::Recheck`],
     /// the suspect mark as it was, and the fault of the unanswered competitor
     /// nearest the front ([`CheckError::Unavailable`] or
@@ -1142,20 +1148,7 @@ impl State {
                 self.word = Word::Abandoned;
             }
             HostAction::SpendAttempt => self.reask = Some(Reask::Spend),
-            // Lean adds unbounded naturals. Checked addition keeps an
-            // overflowing deadline from becoming prematurely due.
-            HostAction::Tick(now)
-                if matches!(self.word, Word::Announced | Word::Seen)
-                    && self
-                        .last_hint_at
-                        .and_then(|t| t.checked_add(params.age_threshold))
-                        .is_some_and(|deadline| deadline <= *now) =>
-            {
-                self.reask = Some(Reask::Age);
-            }
-            HostAction::Tick(now) if self.handed_due(params, *now) => {
-                self.reask = Some(Reask::Reannounce);
-            }
+            HostAction::Tick(now) => self.on_tick(params, *now),
             HostAction::HandOver { instance, at } => self.on_hand_over(instance, *at),
             HostAction::Discharge { instance } => self.on_discharge(instance),
             HostAction::EndHold => {
@@ -1167,6 +1160,31 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    /// `Tracker.onTick`. An `Announced` or `Seen` word with no clock (a
+    /// return from a conflict, a row a host's merge wrote) takes the tick's
+    /// time and no re-ask; a set clock never moves. What a tick writes
+    /// replaces the pending re-ask and never waits for it.
+    fn on_tick(&mut self, params: &Params, now: Timestamp) {
+        if self.in_hint_tier() && self.last_hint_at.is_none() {
+            self.last_hint_at = Some(now);
+        } else if self.age_due(params, now) {
+            self.reask = Some(Reask::Age);
+        } else if self.handed_due(params, now) {
+            self.reask = Some(Reask::Reannounce);
+        }
+    }
+
+    /// A word a broadcaster's word wrote: `Announced` or `Seen`.
+    fn in_hint_tier(&self) -> bool {
+        matches!(self.word, Word::Announced | Word::Seen)
+    }
+
+    /// `Tracker.ageDue`: an `Announced` or `Seen` word whose clock is one age
+    /// threshold old at `now`. A word with no clock is not due.
+    fn age_due(&self, params: &Params, now: Timestamp) -> bool {
+        self.in_hint_tier() && aged(self.last_hint_at, params, now)
     }
 
     /// `Tracker.onHandOver`.
@@ -1205,14 +1223,9 @@ impl State {
     }
 
     /// `Tracker.handedDue`: a `Handed` word whose oldest hand-over plus the
-    /// age threshold is at most `now`. Lean adds unbounded naturals; checked
-    /// addition keeps an overflowing deadline from becoming prematurely due.
+    /// age threshold is at most `now`.
     fn handed_due(&self, params: &Params, now: Timestamp) -> bool {
-        self.word == Word::Handed
-            && self
-                .oldest_hand_over()
-                .and_then(|t| t.checked_add(params.age_threshold))
-                .is_some_and(|deadline| deadline <= now)
+        self.word == Word::Handed && aged(self.oldest_hand_over(), params, now)
     }
 
     fn on_proof<H: Headers + ?Sized>(
@@ -1521,6 +1534,8 @@ impl State {
             }
             self.reask = Some(Reask::CompetitorGone { competitors });
             self.suspect = false;
+            // This door has no time of its own: the next tick starts the clock.
+            self.last_hint_at = None;
             return Ok(());
         }
         self.word = Word::Conflicted {
@@ -1632,6 +1647,15 @@ pub(crate) fn leave_word(prior: Option<&Word>) -> Word {
         Some(Word::Mined(_) | Word::Conflicted { .. }) | None => Word::Unknown,
         Some(word) => word.clone(),
     }
+}
+
+/// Whether a moment is one age threshold old at `now`; no moment is not. Lean
+/// adds unbounded naturals; checked addition keeps an overflowing deadline
+/// from becoming prematurely due.
+fn aged(since: Option<Timestamp>, params: &Params, now: Timestamp) -> bool {
+    since
+        .and_then(|t| t.checked_add(params.age_threshold))
+        .is_some_and(|deadline| deadline <= now)
 }
 
 /// `Tracker.renew`: the instance added at the end, or its time renewed in its
