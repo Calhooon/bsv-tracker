@@ -1,5 +1,5 @@
 //! The age clock, the pending re-ask's slot and the doors that clear it: what
-//! `lean/Tracker.lean` does since the pin `docs/SPEC.md` names, one test an
+//! `lean/Tracker.lean` does at the pin `docs/SPEC.md` names, one test an
 //! arm, then three witness scenarios a host meets in one pass. The rows of
 //! record replay the model's own `#guard` lines over the same arms
 //! (`tests/tracker_rows.rs`, group `clock`); the replacement's guard and the
@@ -290,4 +290,79 @@ fn a_spend_attempt_writes_spend_on_mined_and_conflicted_alone() {
     ] {
         assert_eq!(&after(s, host(HostAction::SpendAttempt)), s);
     }
+}
+
+/// The re-asks a host carries out in one pass: it feeds the inputs in order
+/// and acts on each re-ask as it is written, ahead of the next input.
+fn acts(s: &mut State, p: &Params, h: &TestHeaders, inputs: &[Input]) -> Vec<Reask> {
+    let mut acts = vec![];
+    for input in inputs {
+        let before = s.reask().cloned();
+        s.step(p, h, input.clone()).unwrap();
+        if s.reask() != before.as_ref() {
+            acts.extend(s.reask().cloned());
+        }
+    }
+    acts
+}
+
+/// Witness 1: a word `announced` past the threshold, and a broadcaster's word
+/// that names a competitor. In the one pass both are owed: the competitor's
+/// read and the age ask.
+#[test]
+fn witness_1_a_named_competitor_and_the_age_ask_are_both_owed() {
+    for p in [params(), params().with_doors(true)] {
+        let h = TestHeaders::default();
+        let mut s = announced(1);
+        let named = Hint::new(
+            "arc",
+            HintStatus::DoubleSpend {
+                competitors: vec![hash(7)],
+            },
+            500,
+        );
+        let owed = acts(&mut s, &p, &h, &[Input::Hint(named.clone()), tick(500)]);
+        assert_eq!(owed, [Reask::Hint(named), Reask::Age]);
+        assert_eq!(s.word(), &Word::Announced);
+    }
+}
+
+/// Witness 2: a return from a conflict long after the take. The pass asks our
+/// proof and the competitor's again (`CompetitorGone`) and nothing else: the
+/// clock is empty, so the age act, which posts, is not owed until one
+/// threshold after the tick that starts it. That the replacement is shut at
+/// this pass too is `tests/replacement.rs`,
+/// `a_return_from_a_conflict_is_no_reason_to_replace`.
+#[test]
+fn witness_2_a_return_from_a_conflict_asks_again_and_posts_nothing() {
+    let (p, mut h) = rival_mined();
+    let gone = Reask::CompetitorGone {
+        competitors: vec![p.txid().to_owned()],
+    };
+    let doors = params().with_doors(true);
+    let mut s = announced(1);
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(p)));
+    h.move_root(100, 101);
+    let pass = [Input::Evidence(Evidence::Chain(reorg(100))), tick(5_000)];
+    let first = acts(&mut s, &doors, &h, &pass[..1]);
+    assert_eq!(first, std::slice::from_ref(&gone));
+    assert_eq!(s.word(), &Word::Announced);
+    assert_eq!(s.last_hint_at(), None);
+    assert_eq!(acts(&mut s, &doors, &h, &pass[1..]), []);
+    assert_eq!(s.reask(), Some(&gone));
+    assert_eq!(acts(&mut s, &doors, &h, &[tick(5_059)]), []);
+    assert_eq!(acts(&mut s, &doors, &h, &[tick(5_060)]), [Reask::Age]);
+}
+
+/// Witness 3: `announced`, a word that names a competitor, then a spend
+/// attempt. The pending re-ask stands, and so does the whole state.
+#[test]
+fn witness_3_a_spend_attempt_leaves_the_pending_reask() {
+    let h = TestHeaders::default();
+    let mut s = announced(1);
+    step(&mut s, &h, double_spend(&hash(7), 5));
+    let before = s.clone();
+    assert!(matches!(before.reask(), Some(Reask::Hint(_))));
+    step(&mut s, &h, host(HostAction::SpendAttempt));
+    assert_eq!(s, before);
 }
