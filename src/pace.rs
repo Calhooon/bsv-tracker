@@ -10,7 +10,8 @@
 //!
 //! Every wait is the first wait doubled once for each act on the host's count,
 //! never past the longest. It runs from the host's last act on the payment
-//! or, for a taken one, from a later hint that the network holds it. A
+//! or, for a taken one, from the moment its word last became what it is, where
+//! that is later: a hint that leaves the word where it was restarts nothing. A
 //! payment of the host's own, and any a broadcaster took, has no end; a
 //! received one nobody took ends after [`OfferPace::received_offers`], where
 //! the host feeds [`HostAction::EndHold`](crate::HostAction::EndHold).
@@ -193,8 +194,10 @@ pub enum NextAct {
         /// The re-ask's wait; the read has none.
         wait: Duration,
     },
-    /// After the wait, ask for its proof, and offer it again where every
-    /// status source answers that it is absent.
+    /// After the wait, ask for its proof by its id; then post it once to each
+    /// instance the host names, unless the ask brought a path of this payment
+    /// that checks against the host's headers. One act, the one
+    /// [`Reask::Age`](crate::Reask::Age) asks for.
     Reask {
         /// The wait.
         wait: Duration,
