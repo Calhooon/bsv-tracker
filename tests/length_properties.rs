@@ -91,19 +91,20 @@ fn record(txid: &str, len: u64, height: u32, sibling: u64) -> Proof {
 
 /// The version 1 bytes of a state version 1 can hold (no instance, no
 /// record of a conflict, no prior word, no measure): the written ones with the
-/// opening byte `01` and their last five fields, each empty, cut.
+/// opening byte `01` and their last six fields, each empty, cut.
 fn version_1(s: &State) -> Option<Vec<u8>> {
     if !s.handed_to().is_empty()
         || !s.rivals().is_empty()
         || s.prior().is_some()
         || s.tx_len().is_some()
         || s.retaken()
+        || s.unsaid_at().is_some()
     {
         return None;
     }
     let mut b = s.to_compact();
-    assert_eq!(b[b.len() - 5..], [0, 0, 0, 0, 0]);
-    b.truncate(b.len() - 5);
+    assert_eq!(b[b.len() - 6..], [0; 6]);
+    b.truncate(b.len() - 6);
     b[0] = 1;
     Some(b)
 }
@@ -114,22 +115,33 @@ fn with_len_field(s: &State, len: u64) -> Option<Vec<u8>> {
     if s.tx_len().is_some() {
         return None;
     }
+    // The two fields after the length: the mark and the un-saying's time.
+    let mut after = vec![u8::from(s.retaken())];
+    match s.unsaid_at() {
+        None => after.push(0),
+        Some(at) => put_some(&mut after, at),
+    }
     let mut b = s.to_compact();
-    let mark = b.pop()?;
+    let at = b.len() - after.len();
+    assert_eq!(b.split_off(at), after);
     assert_eq!(b.pop(), Some(0));
+    put_some(&mut b, len);
+    b.extend(after);
+    Some(b)
+}
+
+/// The byte `01` and a varint: an option of the compact form that is there.
+fn put_some(b: &mut Vec<u8>, mut n: u64) {
     b.push(1);
-    let mut n = len;
     loop {
         let byte = (n & 0x7f) as u8;
         n >>= 7;
         if n == 0 {
             b.push(byte);
-            break;
+            return;
         }
         b.push(byte | 0x80);
     }
-    b.push(mark);
-    Some(b)
 }
 
 /// What an act was, as the properties read it.

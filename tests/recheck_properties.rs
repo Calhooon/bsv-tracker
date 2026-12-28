@@ -138,6 +138,7 @@ fn same_but_reask(a: &State, b: &State) -> bool {
         && a.prior() == b.prior()
         && a.tx_len() == b.tx_len()
         && a.retaken() == b.retaken()
+        && a.unsaid_at() == b.unsaid_at()
 }
 
 /// `Tracker.HintStatus.isTake`.
@@ -1196,6 +1197,78 @@ fn retaken_only_by_the_door() {
     });
     reached("the mark written", &written);
     reached("the mark kept as the word moved", &kept);
+}
+
+/// Some instance's newest word is `seen` (`Tracker.seenStands`), read here
+/// from each source's own newest hint.
+fn seenStands(s: &State) -> bool {
+    s.hints().iter().any(|k| {
+        let newest = s.hints().iter().find(|j| j.source == k.source);
+        newest.is_some_and(|j| j.status == HintStatus::Seen)
+    })
+}
+
+/// `unsaid_at` is as it was, or the input was a hint that un-said the last
+/// standing `seen` and it reads that hint's time. No proof, no return from a
+/// conflict and no act of the host writes it.
+#[test]
+fn unsaidAt_only_by_unsaying() {
+    let (written, kept) = (Cell::new(0), Cell::new(0));
+    each_step(|e| {
+        match &e.input {
+            Some(Input::Hint(k)) if seenStands(e.before) && !seenStands(e.after) => {
+                hit(&written);
+                prop_assert_eq!(e.after.unsaid_at(), Some(k.observed));
+            }
+            _ => {
+                prop_assert_eq!(e.after.unsaid_at(), e.before.unsaid_at());
+                if e.after.unsaid_at().is_some() && e.after.word() != e.before.word() {
+                    hit(&kept);
+                }
+            }
+        }
+        Ok(())
+    });
+    reached("a hint that un-said the last seen", &written);
+    reached("a word that moved and kept the time", &kept);
+}
+
+/// At every state, the replacement is refused while an instance's newest word
+/// is `seen` (`Broadcaster.replacement_refused_while_seen`), on a `seen` word
+/// nobody un-said (`replacement_refused_while_seen_unsaid_by_none`) and where
+/// the age is not due (`replacement_waits_for_age`); and a hint that is no
+/// `seen` and leaves the word where it was does not shut one that was allowed
+/// (`UnmovingHintKeepsReplacement`).
+#[test]
+fn replacement_refused_and_kept() {
+    let (open, shut) = (Cell::new(0), Cell::new(0));
+    each_state(|e| {
+        for now in [0, 40, 1_000, 90_000] {
+            let allowed = e.after.replacement_allowed(e.p, now);
+            let due =
+                HintTier(e.after.word()) && e.after.last_hint_at().is_some_and(|t| t + AGE <= now);
+            if !allowed {
+                if due {
+                    hit(&shut);
+                }
+                continue;
+            }
+            hit(&open);
+            prop_assert!(due && !seenStands(e.after));
+            prop_assert!(e.after.word() != &Word::Seen || e.after.unsaid_at().is_some());
+            prop_assert!(e.after.unsaid_at().is_none_or(|t| t + AGE <= now));
+            for k in every_hint(e) {
+                let seen = k.status == HintStatus::Seen;
+                let (t, _) = play(e.after, e.p, e.h, Input::Hint(k));
+                if t.word() == e.after.word() {
+                    prop_assert_eq!(t.replacement_allowed(e.p, now), !seen);
+                }
+            }
+        }
+        Ok(())
+    });
+    reached("a replacement allowed", &open);
+    reached("a due age and the replacement refused", &shut);
 }
 
 // ---------------------------------------------------------------------------
