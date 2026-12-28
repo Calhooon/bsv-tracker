@@ -394,7 +394,11 @@ pub enum Reask {
     },
     /// Recheck the mined word against the current headers.
     Recheck,
-    /// The last hint is older than the age threshold.
+    /// An `Announced` or `Seen` word whose clock ([`State::last_hint_at`]) is
+    /// one age threshold old. The host carries it out as one act: it asks for
+    /// the proof by the transaction's id, then posts the bytes once to each
+    /// instance it names, unless the ask brought a path of this transaction
+    /// that checks against its headers. `Tracker.Reask.age`.
     Age,
     /// The host is about to spend; recheck before it does.
     Spend,
@@ -464,7 +468,8 @@ impl Reask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Params {
-    /// Seconds after the last hint before an announced or seen word is re-asked.
+    /// Seconds after which an announced or seen word is re-asked, counted
+    /// from its clock ([`State::last_hint_at`]).
     pub age_threshold: Timestamp,
     /// The feed's named number: the most split keys the header service's
     /// contract says it can have open at once, as the host was told it.
@@ -701,7 +706,10 @@ impl State {
     pub fn hints(&self) -> &[Hint] {
         &self.hints
     }
-    /// Time of the most recently received hint, even for out of order clocks.
+    /// The age clock (`Tracker.State.lastHintAt`): the time of the hint that
+    /// last moved the word. A hint that leaves the word where it was restarts
+    /// nothing, whatever it says and however often it is heard. The name is
+    /// older than the rule and is kept.
     #[must_use]
     pub fn last_hint_at(&self) -> Option<Timestamp> {
         self.last_hint_at
@@ -1115,13 +1123,15 @@ impl State {
         }
         // A hint that moves the word empties the list (`Tracker.onHint`): a
         // take is not unsaid by another instance's silence.
+        // It starts the age clock too; a hint that leaves the word where it
+        // was restarts nothing (`Tracker.NoUnmovingHintsDelay`).
         if self.word != before {
             self.handed_to.clear();
+            self.last_hint_at = Some(hint.observed);
         }
         if !agrees(&self.word, &hint.status) {
             self.reask = Some(Reask::Hint(hint.clone()));
         }
-        self.last_hint_at = Some(hint.observed);
         self.hints.insert(0, hint);
     }
 
