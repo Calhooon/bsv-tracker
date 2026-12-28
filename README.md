@@ -119,7 +119,8 @@ those are is the crate's. The tracker performs
 pure transitions and indexed event handling. It does not fetch proofs, select
 the active header chain or run a script evaluator on the host's behalf.
 
-Four more duties are the host's, on the spend guard, the hints and the pace:
+Eight more duties are the host's, on the spend guard, the hints, the re-asks
+and the pace:
 
 - Allow a received coin from `seen` on, and never below it. For `unknown`,
   `built`, `handed`, `announced`, `seen` and `abandoned` the spend guard
@@ -128,8 +129,14 @@ Four more duties are the host's, on the spend guard, the hints and the pace:
   received, its rule allows `seen`, a node's word (the earliest node's is
   enough), and none of the other five, by the host's default and by an
   action's own flag alike: a broadcaster's "accepted" is `announced`, and it
-  is not a node's word. What the rule allows for the host's own change is the
-  host's to choose.
+  is not a node's word. A received coin of a `stale` payment is read as one of
+  a `seen` payment, by the next item. What the rule allows for the host's own
+  change is the host's to choose.
+- A host reads a `stale` creator as `seen` before it asks the guard: for a
+  `stale` word it asks its own rule about `seen` and takes that answer, and
+  with no rule it refuses; for every other word it asks the guard. A coin whose
+  block was replaced is then spendable as an unconfirmed coin is, and the door
+  closes only on `conflicted` or a node's verdict.
 - Feed a broadcaster's body that names no txid only as the answer to the
   request the host made for that transaction. `Verdict::from_arc_body` refuses
   a body that names another txid (`VerdictError::TxidMismatch`) and reads one
@@ -137,6 +144,22 @@ Four more duties are the host's, on the spend guard, the hints and the pace:
 - Feed a repeated hint once: an answer already fed and delivered again is not
   fed again. Every hint is kept, on `State::hints()` and in the stored row,
   and a hint fed again is entered again.
+- Give a hint, as its time, the moment the host heard it (`Hint::observed`),
+  never a time the instance states. The age clock and `State::unsaid_at` are
+  read from that time and compared with the host's own ticks.
+- Lose no re-ask. A state holds one, the newest, and a step may replace it: a
+  host that keeps `State::reask()` as its slot carries out a pending re-ask
+  before it feeds the next input.
+- Carry out `Reask::Age` as one act. Ask for the proof by the transaction's id.
+  Then post the bytes once to each instance the host names, an instance named
+  twice once, unless the ask brought a merkle path of this transaction that
+  checks against the host's headers, or a `seen` from a source that looked at
+  the network when it was asked. A status an instance reads back from its own
+  store is not such a look, so a host that knows of no source that looks stops
+  the post on a checked path alone. A claimed block with no path that checks still
+  posts. Read every answer against the transaction's id: an answer about
+  another transaction is no answer. For a transaction its user never told the
+  wallet to send, the host names no instance, so the act only asks.
 - Count, in `offers_nobody_took` of `pace::Standing`, one for each re-offer
   that a broadcaster answered and did not take. The opening post is not
   counted; an error for the call, a timeout or silence is "could not look" and

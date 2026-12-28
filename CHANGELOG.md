@@ -2,9 +2,30 @@
 
 ## [Unreleased]
 
+The age clock counts from the last hint that moved the word, and a re-ask is never lost. The compact form moves to version 4. This change is released only together with the host change of Calhooon/bsv-wallet-cli#847.
+
 ### Hosts: what a host changes
 
+**What answers differently, with no compile error**
+
+- **`State::last_hint_at` moves only when the word does.** A hint that leaves the word where it was restarts nothing, however often it is heard, so `Reask::Age` falls due one `Params::age_threshold` after the hint that moved the word. A return from a conflict empties the clock (`None`). `HostAction::Tick` on an `announced` or `seen` word with no clock starts it at the tick's time and writes no re-ask then; a tick never moves a set clock. A host that pins the times or ticks of a re-ask in its own tests moves those pins (#111).
+- **`Reask::Age` stands only beside `announced` and `seen`, and `Reask::Reannounce` only beside `handed`.** A competitor's checked proof and a node's verdict clear either; a broadcaster's take of a `handed` word, and the discharge of its last instance, clear a `Reannounce`. A host with an arm for a `Reannounce` that names no instance can remove it (#111).
+- **`HostAction::SpendAttempt` writes `Reask::Spend` on `mined` and `conflicted` alone**, and leaves every other state as it was, its pending re-ask with it. A host that waited for `Reask::Spend` on another word asks its spend guard there and waits for nothing (#111).
+
+**What a host does now** (the duties are in full in `README.md`, "Evidence and host obligations")
+
+- **`Reask::Age` is one act: ask for the proof by the transaction's id, then post once to each instance the host names**, unless the ask brought a path of this transaction that checks against the host's headers, or a `seen` from a source that looked at the network when it was asked. A claimed block with no path that checks still posts. For a transaction its user never told the wallet to send, the host names no instance (#111).
+- **A host carries out a pending re-ask before it feeds the next input.** The state holds one, and a step may replace it (#111).
+- **A hint's time is when the host heard it**, never a time the instance states (#111).
+- **A `stale` creator is read as `seen` before the spend guard is asked**, and the host's own rule about `seen` answers for it; with no rule the host refuses (#110). No code of the guard changes.
+- **`State::replacement_allowed(&params, now)` is the guard of a replacement spend**: a host that spends a stranded transaction's inputs again asks it first. It holds when the age is due on the word's clock, no instance's newest word is `seen`, and the hint that un-said the last `seen` (`State::unsaid_at`, new) is one threshold old. A `seen` word that no hint un-said is refused at every moment. After a return from a conflict it is refused until a tick has started the clock and one threshold has passed (#111).
 - **The list of host obligations states four duties** (`README.md`, "Evidence and host obligations"; no code changes). A host's rule allows a received coin from `seen` on, and never on `announced` or below. A broadcaster's body that names no txid is fed only as the answer to the request the host made for that transaction. A repeated hint is fed once. And the count `offers_nobody_took` is one for each re-offer that a broadcaster answered and did not take: the opening post is not counted, and an error for the call, a timeout or silence is "could not look" and counts for nothing (#80).
+
+**Stored rows**
+
+- **The compact form is version 4, and it cannot be rolled back.** It is version 3 with one field after it, the time of `State::unsaid_at`: one byte more for a state with none. This release reads versions 1 to 4; a release that reads only up to version 3 refuses a version 4 row (`CompactError::UnknownVersion`), so a host that has stored one cannot go back without tracking that transaction again. A row of version 1, 2 or 3 restores to the word, the evidence and the clock it held, with `unsaid_at` `None`: a `seen` word restored so is open to a replacement only once a later hint un-says a `seen` (#111).
+- **A stored `Age` beside a word that is not `announced` or `seen`, and a stored `Reannounce` beside a word that is not `handed`, are dropped as a row is loaded**, whatever its version. A host that keeps the re-ask in a column of its own does the same when it loads (#111).
+- **A host whose own store merges two rows and raises a word by it** empties that word's clock and its `unsaid_at` in the same write, or carries the hints of the row it took the word from; the next tick starts the clock. A host that keeps its own columns adds one for `unsaid_at`, empty by default (#111).
 
 ## [0.9.0] - 2026-12-26
 
