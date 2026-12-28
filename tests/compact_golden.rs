@@ -1329,6 +1329,30 @@ fn a_return_stored_by_an_earlier_release_waits_from_its_first_tick() {
     assert_eq!(loaded, returned);
 }
 
+/// The same return after a tick of 0.9.0 past the threshold, which wrote `age`
+/// over the pending `competitor gone`: its clock is emptied as above, and the
+/// `age` the row holds is kept, due at once. The replacement still waits one
+/// threshold from the first tick, which leaves the `age` where it stands.
+#[test]
+fn a_return_stored_with_its_age_keeps_it_and_starts_no_clock() {
+    let (p, h) = (params(), TestHeaders::default());
+    let gone = format!("010801{X}");
+    let v2 = returned_bytes("0102").replacen(&gone, "0105", 1);
+    assert!(!v2.contains(&gone));
+    for row in [version_3_of(&v2), v2] {
+        let mut s = State::from_compact(&unhex(&row)).unwrap();
+        assert_eq!(s.word(), &Word::Announced, "{row}");
+        assert_eq!(s.last_hint_at(), None, "{row}");
+        assert_eq!(s.reask(), Some(&Reask::Age), "{row}");
+        assert!(!s.replacement_allowed(&p, 100), "{row}");
+        step(&mut s, &h, Input::Host(HostAction::Tick(100)));
+        assert_eq!(s.last_hint_at(), Some(100), "{row}");
+        assert_eq!(s.reask(), Some(&Reask::Age), "{row}");
+        assert!(!s.replacement_allowed(&p, 159), "{row}");
+        assert!(s.replacement_allowed(&p, 160), "{row}");
+    }
+}
+
 /// What the rule above leaves alone: a clock beside no record, a clock beside
 /// a competitor that stands, and a version 4 row, whose clock a tick started
 /// after the return.
