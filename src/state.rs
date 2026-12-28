@@ -300,7 +300,9 @@ pub enum HostAction {
     Build,
     /// The host abandons the transaction.
     Abandon,
-    /// The host is about to spend an output of the transaction.
+    /// The host is about to spend an output of the transaction. It writes
+    /// [`Reask::Spend`] on a `Mined` or a `Conflicted` word, where a recheck
+    /// has something to re-read, and leaves every other state as it was.
     SpendAttempt,
     /// The host's clock reads this time. On an `Announced` or `Seen` word with
     /// no clock ([`State::last_hint_at`]) it starts the clock and asks
@@ -404,7 +406,8 @@ pub enum Reask {
     /// that checks against its headers. It stands beside those two words and
     /// no other. `Tracker.Reask.age`.
     Age,
-    /// The host is about to spend; recheck before it does.
+    /// The host is about to spend; recheck before it does. Written on a
+    /// `Mined` or a `Conflicted` word alone.
     Spend,
     /// A `Handed` word whose oldest hand-over is one age threshold old: post
     /// the bytes again to each instance of [`State::handed_to`]. Never a proof
@@ -1154,7 +1157,14 @@ impl State {
             HostAction::Abandon if matches!(self.word, Word::Unknown | Word::Built) => {
                 self.word = Word::Abandoned;
             }
-            HostAction::SpendAttempt => self.reask = Some(Reask::Spend),
+            // `Tracker.onSpendAttempt`: the two words whose recheck has
+            // something to re-read. On any other the ask would have no act
+            // and would replace the one that is pending.
+            HostAction::SpendAttempt
+                if matches!(self.word, Word::Mined(_) | Word::Conflicted { .. }) =>
+            {
+                self.reask = Some(Reask::Spend);
+            }
             HostAction::Tick(now) => self.on_tick(params, *now),
             HostAction::HandOver { instance, at } => self.on_hand_over(instance, *at),
             HostAction::Discharge { instance } => self.on_discharge(instance),

@@ -251,3 +251,43 @@ fn a_take_and_the_last_discharge_clear_a_reannounce() {
     assert_eq!(s.word(), &Word::Built);
     assert_eq!(s.reask(), None);
 }
+
+/// `Tracker.onSpendAttempt`: `Spend` on `mined` and on `conflicted`; on every
+/// other word the state is as it was.
+#[test]
+fn a_spend_attempt_writes_spend_on_mined_and_conflicted_alone() {
+    let (p, mut h) = rival_mined();
+    let own = proof(&hash(1), 101, 4);
+    h.insert(&own, 101);
+    let born = State::new(hash(1));
+    let after = |s: &State, input: Input| {
+        let mut s = s.clone();
+        step(&mut s, &h, input);
+        s
+    };
+    let built = after(&born, host(HostAction::Build));
+    let mined = after(&announced(1), Input::Evidence(Evidence::Proof(own)));
+    let conflicted = after(&announced(1), Input::Evidence(Evidence::Competitor(p)));
+    for s in [&mined, &conflicted] {
+        let asked = after(s, host(HostAction::SpendAttempt));
+        assert_eq!(asked.reask(), Some(&Reask::Spend));
+        assert_eq!(asked.word(), s.word());
+    }
+    let mut moved = h.clone();
+    moved.move_root(101, 102);
+    let mut stale = mined.clone();
+    step(&mut stale, &moved, Input::Evidence(Evidence::Recheck));
+    assert_eq!(stale.word(), &Word::Stale);
+    for s in [
+        &born,
+        &built,
+        &after(&built, hand("arc", 1)),
+        &announced(1),
+        &after(&announced(1), says("arc", HintStatus::Seen, 2)),
+        &stale,
+        &after(&built, verdict(rejected())),
+        &after(&built, host(HostAction::Abandon)),
+    ] {
+        assert_eq!(&after(s, host(HostAction::SpendAttempt)), s);
+    }
+}

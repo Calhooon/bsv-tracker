@@ -168,25 +168,24 @@ fn unknown_and_no_reask() {
     );
 }
 
+/// The row 0.9.0-beta.11 wrote for a `built` word after a spend attempt.
+const BUILT_WITH_SPEND: &str = concat!(
+    "02000000000000000000000000000000000000000000000000000000000000000001010000000001",
+    "0600000000",
+);
+
+/// That row, restored, its re-ask as it was written. No run writes it now: a
+/// spend attempt on a `built` word leaves the state as it was.
 fn built_with_spend_state() -> State {
-    let h = TestHeaders::default();
-    let mut s = State::new(hash(1));
-    step(&mut s, &h, Input::Host(HostAction::Build));
-    step(&mut s, &h, Input::Host(HostAction::SpendAttempt));
+    let s = State::from_compact(&unhex(BUILT_WITH_SPEND)).unwrap();
+    assert_eq!(s.word(), &Word::Built);
     assert_eq!(s.reask(), Some(&Reask::Spend));
     s
 }
 
 #[test]
 fn built_with_spend() {
-    golden(
-        "built",
-        &built_with_spend_state(),
-        concat!(
-            "02000000000000000000000000000000000000000000000000000000000000000001010000000001",
-            "0600000000",
-        ),
-    );
+    golden("built", &built_with_spend_state(), BUILT_WITH_SPEND);
 }
 
 fn announced_with_age_state() -> State {
