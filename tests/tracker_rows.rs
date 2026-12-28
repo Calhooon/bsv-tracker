@@ -3,9 +3,9 @@
 //! `source` names the commit and the namespaces), replayed through the crate's
 //! public items. No row is a journal row.
 //!
-//! A row names its group (the word `handed`, the record and the conflict's
-//! door, the leaf rows, the crate's own, the take's door, or the verdict that
-//! names its subject), the machine it runs under (`step`, the
+//! A row names its group (the word `handed`, the age clock and the re-asks
+//! beside it, the record and the conflict's door, the leaf rows, the crate's
+//! own, the take's door, or the verdict that names its subject), the machine it runs under (`step`, the
 //! latch, or `recheck`, the machine with the doors), a start, a trace of
 //! inputs each under named headers and through a named machine, and what the
 //! `#guard` asserts of the state after the last input. The tracked
@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const ROWS_OF_RECORD: &str = include_str!("vectors/tracker/rows_of_record.json");
 /// The file's sha256: its own counts cannot tell a row deleted with its count
 /// lowered. A change of the file moves this line.
-const SHA256: &str = "7ab5ce6216799924e56686b11ebdac9c0579cd00ba0dc30421588ea6dad79880";
+const SHA256: &str = "d855977022c78f3c73490d0139bd5603b2af09b92c1e135457ff6a793f3e88aa";
 
 /// The file, held to its sha256 at every reading.
 fn rows_file() -> Value {
@@ -158,6 +158,7 @@ fn competitor_n(name: &str) -> u64 {
         "Z" => 3,
         "V" => 4,
         "C" => 5,
+        "R" => 6,
         other => panic!("a competitor this test does not know: {other}"),
     }
 }
@@ -327,6 +328,7 @@ fn input(names: &Names, value: &Value) -> Result<Input, String> {
         "build" => host(HostAction::Build),
         "abandon" => host(HostAction::Abandon),
         "endHold" => host(HostAction::EndHold),
+        "spendAttempt" => host(HostAction::SpendAttempt),
         "tick" => host(HostAction::Tick(num(&a[1]))),
         "hand" => host(HostAction::HandOver {
             instance: text(&a[1]).to_owned(),
@@ -456,6 +458,9 @@ fn reask(names: &Names, value: &Value) -> Option<Reask> {
             (k, payload) if k == "fork" => Some(Reask::Fork {
                 height: height(payload),
             }),
+            (k, payload) if k == "reorg" => Some(Reask::Reorg {
+                fork_height: height(payload),
+            }),
             (k, payload) if k == "proofFailed" => Some(Reask::ProofFailed {
                 height: height(payload),
             }),
@@ -522,20 +527,42 @@ enum Ran {
     Uncovered(String),
 }
 
+/// A row's start: `init`, the tracked transaction's birth, or `merged.<word>`,
+/// the row a store's merge writes, that word and nothing else. No public item
+/// writes a word alone, so the second is read from its compact bytes.
+fn start(name: &str, tracked: &str) -> State {
+    let s = State::new(tracked);
+    let (tag, word) = match name {
+        "init" => return s,
+        "merged.built" => (1, Word::Built),
+        "merged.announced" => (2, Word::Announced),
+        "merged.seen" => (3, Word::Seen),
+        "merged.abandoned" => (8, Word::Abandoned),
+        other => panic!("a start this test does not know: {other}"),
+    };
+    // The version, the txid's 33 bytes, then the word's tag.
+    let mut bytes = s.to_compact();
+    bytes[34] = tag;
+    let s = State::from_compact(&bytes).unwrap();
+    assert_eq!((s.word(), s.last_hint_at()), (&word, None));
+    s
+}
+
 /// The context of a replay.
 struct Ctx<'a> {
     names: &'a Names,
     headers: &'a BTreeMap<String, TestHeaders>,
     roots: &'a BTreeMap<String, String>,
+    start: &'a str,
     params: &'a str,
     machine: &'a str,
     mode: Mode,
 }
 
 impl Ctx<'_> {
-    /// The run of a trace from the tracked transaction's birth.
+    /// The run of a trace from the row's start.
     fn run(&self, trace: &Value) -> Result<Ran, String> {
-        let mut s = State::new(&self.names.tracked);
+        let mut s = start(self.start, &self.names.tracked);
         let mut errors = vec![];
         for step in trace.as_array().unwrap() {
             let h = &self.headers[text(&step[0])];
@@ -612,6 +639,7 @@ impl Ctx<'_> {
             "suspect" => s.suspect() == want.as_bool().unwrap(),
             "retaken" => s.retaken() == want.as_bool().unwrap(),
             "last_hint_at" => s.last_hint_at() == want.as_u64(),
+            "unsaid_at" => s.unsaid_at() == want.as_u64(),
             "hints" => {
                 let list: Vec<Hint> = want
                     .as_array()
@@ -676,6 +704,7 @@ impl Ctx<'_> {
                         && s.prior() == t.prior()
                         && s.tx_len() == t.tx_len()
                         && s.retaken() == t.retaken()
+                        && s.unsaid_at() == t.unsaid_at()
                 }
                 None => return Ok(false),
             },
@@ -741,10 +770,6 @@ fn replay(groups: &[&str], mode: Mode) -> Tally {
     for row in file["rows"].as_array().unwrap() {
         let name = text(&row["name"]);
         assert!(seen.insert(name), "{name}: named twice");
-        assert_eq!(
-            row["start"], "init",
-            "{name}: a start this test does not know"
-        );
         assert!(row["lean"].as_str().is_some_and(|l| !l.is_empty()));
         let group = text(&row["group"]);
         if !groups.contains(&group) {
@@ -763,6 +788,7 @@ fn replay(groups: &[&str], mode: Mode) -> Tally {
             names: &names,
             headers: &headers,
             roots: &roots,
+            start: text(&row["start"]),
             params: row.get("params").map_or("P", text),
             machine: m,
             mode,
@@ -859,12 +885,14 @@ fn rows_of_record_handed() {
 /// `abandoned` one. The rows it does not cover are `UNCOVERED`.
 ///
 /// No row of the file starts from a state stored before the record existed
-/// (each starts at `State.init "T"`), so no row is one the crate answers
+/// (each starts at `State.init "T"` or at a word with no conflict), so no row is one the crate answers
 /// ahead of the Lean (its named join, `docs/VERIFICATION.md`): the count of
 /// such rows is printed, and is 0.
 #[test]
 fn rows_of_record_recheck() {
-    let groups = ["handed", "recheck", "leaf", "crate", "take", "subject"];
+    let groups = [
+        "handed", "recheck", "leaf", "crate", "take", "subject", "clock",
+    ];
     let file = rows_file();
     let counted: BTreeSet<&str> = file["counts"]
         .as_object()
