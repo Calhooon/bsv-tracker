@@ -1,10 +1,10 @@
 //! The compact byte form of one [`State`](crate::State) (bsv-stack-lean #92).
 //!
-//! Version 3, every field in order, which [`State::to_compact`] writes:
+//! Version 4, every field in order, which [`State::to_compact`] writes:
 //!
 //! | field | encoding |
 //! | --- | --- |
-//! | version | one byte, `3` |
+//! | version | one byte, `4` |
 //! | txid | an id |
 //! | word | a tag byte (`0` unknown, `1` built, `2` announced, `3` seen, `4` mined, `5` stale, `6` rejected and its reason, `7` conflicted and its ids, `8` abandoned, `9` handed) |
 //! | evidence | `0`, or `1` and the checked proof's txid (an id), path, header hash and root (ids), root (an id) and depth (a varint) |
@@ -17,12 +17,18 @@
 //! | prior word | `0`, or `1` and the word held when the conflict began ([`State::prior`]), as the word field writes it |
 //! | tx length | `0`: the host never handed the transaction's bytes. Or `1` and a varint: the transaction's measured length in bytes ([`State::tx_len`]) |
 //! | retaken | `0` or `1` ([`State::retaken`]) |
+//! | unsaid at | `0`, or `1` and a varint ([`State::unsaid_at`]) |
 //!
-//! Version 2 is version 3 without its last field. Version 1 is version 2
-//! without its last four fields, with no word tag `9` and no re-ask tags `7`
-//! and `8`. The reader reads all three: a version 2 row restores with
-//! `retaken` false, and a version 1 row with that, no instance, no
+//! Version 3 is version 4 without its last field, and version 2 is version 3
+//! without its last. Version 1 is version 2 without its last four fields,
+//! with no word tag `9` and no re-ask tags `7` and `8`. The reader reads all
+//! four: a version 3 row restores with no `unsaid at`, a version 2 row with
+//! that and `retaken` false, and a version 1 row with those, no instance, no
 //! competitor, no prior word and no measured length.
+//!
+//! A re-ask of tag `5` beside a word other than announced and seen, and one
+//! of tag `7` beside a word other than handed, are read under every version
+//! and dropped by [`State::from_compact`]: an earlier release wrote them.
 //!
 //! The tracked transaction is never its own competitor. A `conflicted` word
 //! of any version whose list holds the state's own txid, in any case, is
@@ -80,6 +86,8 @@
 //! [`State::handed_to`]: crate::State::handed_to
 //! [`State::tx_len`]: crate::State::tx_len
 //! [`State::retaken`]: crate::State::retaken
+//! [`State::unsaid_at`]: crate::State::unsaid_at
+//! [`State::from_compact`]: crate::State::from_compact
 
 use crate::{
     CheckError, CheckedProof, Competitor, HandedTo, Header, Height, Hint, HintStatus, Proof, Reask,
@@ -89,8 +97,8 @@ use bsv_rs::transaction::{MerkleHash, MerklePath, MerklePathLeaf, Txid};
 use std::fmt;
 
 /// The version byte [`State::to_compact`](crate::State::to_compact) writes.
-/// [`State::from_compact`](crate::State::from_compact) reads it, `1` and `2`.
-pub const COMPACT_VERSION: u8 = 3;
+/// [`State::from_compact`](crate::State::from_compact) reads it and `1` to `3`.
+pub const COMPACT_VERSION: u8 = 4;
 
 /// Bytes [`State::from_compact`](crate::State::from_compact) refuses. A
 /// refusal restores nothing; the host re-tracks the transaction.
@@ -135,6 +143,8 @@ pub(crate) struct Parts {
     pub tx_len: Option<u64>,
     /// False for a row of version 1 or 2.
     pub retaken: bool,
+    /// None for a row of version 1, 2 or 3.
+    pub unsaid_at: Option<Timestamp>,
 }
 
 pub(crate) struct Fields<'a> {
@@ -150,6 +160,7 @@ pub(crate) struct Fields<'a> {
     pub prior: Option<&'a Word>,
     pub tx_len: Option<u64>,
     pub retaken: bool,
+    pub unsaid_at: Option<Timestamp>,
 }
 
 pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
@@ -186,6 +197,7 @@ pub(crate) fn encode(fields: &Fields<'_>) -> Vec<u8> {
     w.option(fields.prior, Writer::word);
     w.option(fields.tx_len, Writer::varint);
     w.flag(fields.retaken);
+    w.option(fields.unsaid_at, Writer::varint);
     w.0
 }
 
@@ -243,6 +255,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         tx_len = r.option(Reader::varint)?;
     }
     let retaken = version >= 3 && r.flag()?;
+    let unsaid_at = if version >= 4 {
+        r.option(Reader::varint)?
+    } else {
+        None
+    };
     if !r.bytes.is_empty() {
         return Err(CompactError::TrailingBytes);
     }
@@ -283,6 +300,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         prior,
         tx_len,
         retaken,
+        unsaid_at,
     })
 }
 

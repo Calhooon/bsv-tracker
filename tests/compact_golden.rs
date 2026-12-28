@@ -6,8 +6,9 @@
 //! byte the crate writes fails here, whatever else it keeps.
 //!
 //! The goldens are the version 2 bytes 0.9.0-beta.11 wrote, and they never
-//! move: a row a host stored still restores. Version 3 is their relation
-//! (`version_3_of`), spelled whole for the states of the mark `retaken`.
+//! move: a row a host stored still restores. Versions 3 and 4 are their
+//! relations (`version_3_of`, `version_4_of`), spelled whole for the states of
+//! the mark `retaken` and of the time `unsaid_at`.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(
@@ -25,11 +26,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The bytes a state no take brought back writes, by the version 2 bytes of
-/// the same state: the opening byte `03` and one byte `00` at the end.
+/// The bytes 0.9.0 wrote for a state no take brought back, by the version 2
+/// bytes of the same state: the opening byte `03` and one byte `00` at the end.
 fn version_3_of(version_2: &str) -> String {
     assert!(version_2.starts_with("02"));
     format!("03{}00", &version_2[2..])
+}
+
+/// The bytes such a state writes now, where no hint un-said its last `seen`:
+/// the version 3 bytes with the opening byte `04` and one more `00`.
+fn version_4_of(version_2: &str) -> String {
+    format!("04{}00", &version_3_of(version_2)[2..])
 }
 
 /// The bytes the state writes, against its version 2 golden, which restores
@@ -40,16 +47,18 @@ fn golden(name: &str, s: &State, version_2: &str) {
     let bytes = s.to_compact();
     assert_eq!(
         hex(&bytes),
-        version_3_of(version_2),
+        version_4_of(version_2),
         "{name}: the compact bytes moved"
     );
     let restored = State::from_compact(&bytes).unwrap();
     assert!(!restored.retaken(), "{name}");
-    assert_eq!(
-        State::from_compact(&unhex(version_2)).unwrap(),
-        restored,
-        "{name}: version 2"
-    );
+    for (version, row) in [(2, version_2.to_owned()), (3, version_3_of(version_2))] {
+        assert_eq!(
+            State::from_compact(&unhex(&row)).unwrap(),
+            restored,
+            "{name}: version {version}"
+        );
+    }
     if !matches!(s.word(), Word::Mined(_)) {
         assert_eq!(&restored, s, "{name}");
     }
@@ -430,13 +439,13 @@ fn abandoned() {
 }
 
 /// The bytes of `twin`, a state born from the same txid without its bytes
-/// and stepped alike, with its length, before the closing mark, set to `len`: a
+/// and stepped alike, with its length, before the two closing fields, set to `len`: a
 /// measured state writes its measure and nothing else differently, since a
 /// record's proof carries no length of its own.
 fn twin_with_len(twin: &State, len: &str) -> String {
     let bytes = hex(&twin.to_compact());
-    assert!(bytes.ends_with("0000"));
-    format!("{}{len}00", &bytes[..bytes.len() - 4])
+    assert!(bytes.ends_with("000000"));
+    format!("{}{len}0000", &bytes[..bytes.len() - 6])
 }
 
 fn measured_unknown_state() -> State {
@@ -702,7 +711,7 @@ fn version_2_is_version_1_with_four_empty_fields() {
         // The conflicted state of record holds a record since #47
         // (`conflicted_by_ids_and_text`); its version 1 row holds none.
         if !matches!(built.word(), Word::Conflicted { .. }) {
-            let written = version_3_of(&version_2_of(v1));
+            let written = version_4_of(&version_2_of(v1));
             assert_eq!(hex(&built.to_compact()), written, "{name}");
         }
         let from_1 = State::from_compact(&unhex(v1)).unwrap();
@@ -710,7 +719,7 @@ fn version_2_is_version_1_with_four_empty_fields() {
         assert_eq!(from_2, from_1, "{name}");
         if !matches!(built.word(), Word::Mined(_)) {
             // A version 1 row re-encoded writes the relation.
-            let written = version_3_of(&version_2_of(v1));
+            let written = version_4_of(&version_2_of(v1));
             assert_eq!(hex(&from_1.to_compact()), written, "{name}");
         }
     }
@@ -830,7 +839,7 @@ fn handed_refusals() {
     let o = opening();
     assert_eq!(
         one,
-        version_3_of(&format!("{o}09000000000107010361726305000000"))
+        version_4_of(&format!("{o}09000000000107010361726305000000"))
     );
     // Under version 1, word tag 9 and re-ask tag 7 do not exist.
     let v1 = format!("01{}", &o[2..]);
@@ -905,7 +914,7 @@ fn an_instance_beside_each_word_of_record() {
             let restored = State::from_compact(&unhex(&handed)).unwrap();
             assert_eq!(restored.handed_to(), &[HandedTo::new("arc", 5)], "{name}");
             assert_eq!(restored.prior(), Some(&Word::Handed), "{name}");
-            assert_eq!(hex(&restored.to_compact()), version_3_of(&handed), "{name}");
+            assert_eq!(hex(&restored.to_compact()), version_4_of(&handed), "{name}");
         }
     }
 }
@@ -1029,14 +1038,14 @@ fn a_version_1_conflicted_row_is_latched_with_the_door_off() {
 /// A version 1 `conflicted` row that no competitor joins is never touched:
 /// the door on, a reorg, a recheck and a tip leave it as it was restored, its
 /// record empty, and it writes back whole (the version 1 row with the
-/// opening byte `03` and five empty fields after the re-ask).
+/// opening byte `04` and six empty fields after the re-ask).
 #[test]
 fn a_version_1_conflicted_row_nothing_joins_never_leaves_and_writes_back_whole() {
     let (restored, _) = version_1_conflicted();
     let written = concat!(
-        "03000000000000000000000000000000000000000000000000000000000000000001070200000000",
+        "04000000000000000000000000000000000000000000000000000000000000000001070200000000",
         "000000000000000000000000000000000000000000000000000000000801094e6f742d416e2d4964",
-        "00000000000000000000",
+        "0000000000000000000000",
     );
     assert_eq!(hex(&restored.to_compact()), written);
     let (_, _, gone) = z_and_its_headers();
@@ -1351,7 +1360,7 @@ fn record_refusals() {
     let no_prior = conflicted_with_a_checked_competitor_bytes("01bf01", "00");
     let s = State::from_compact(&unhex(&no_prior)).unwrap();
     assert_eq!(s.prior(), None);
-    assert_eq!(hex(&s.to_compact()), version_3_of(&no_prior));
+    assert_eq!(hex(&s.to_compact()), version_4_of(&no_prior));
 }
 
 /// A record with no prior word, written by a run: the published version 1
@@ -1401,7 +1410,8 @@ fn retaken_bytes() -> String {
 #[test]
 fn retaken_and_not_retaken_at_version_3() {
     let s = retaken_state();
-    assert_eq!(hex(&s.to_compact()), retaken_bytes());
+    let version_4 = |v3: &str| format!("04{}00", &v3[2..]);
+    assert_eq!(hex(&s.to_compact()), version_4(&retaken_bytes()));
     let restored = State::from_compact(&unhex(&retaken_bytes())).unwrap();
     assert_eq!(restored, s);
     assert!(restored.retaken());
@@ -1410,7 +1420,7 @@ fn retaken_and_not_retaken_at_version_3() {
         "03000000000000000000000000000000000000000000000000000000000000000001",
         "0000000000000000000000",
     );
-    assert_eq!(hex(&State::new(hash(1)).to_compact()), unknown);
+    assert_eq!(hex(&State::new(hash(1)).to_compact()), version_4(unknown));
     assert_eq!(
         State::from_compact(&unhex(unknown)),
         Ok(State::new(hash(1)))
@@ -1426,7 +1436,7 @@ fn a_version_2_row_restores_not_retaken() {
     let from_2 = State::from_compact(&unhex(&v2)).unwrap();
     assert!(!from_2.retaken());
     assert_ne!(from_2, retaken_state());
-    assert_eq!(hex(&from_2.to_compact()), version_3_of(&v2));
+    assert_eq!(hex(&from_2.to_compact()), version_4_of(&v2));
     // Version 2 with the mark's byte is over-long.
     refused(
         "version 2 with a mark",
@@ -1447,11 +1457,319 @@ fn version_3_refusals() {
         &format!("{}02", &v3[..v3.len() - 2]),
         CompactError::Malformed("flag"),
     );
+    // A version 3 row under the opening byte of version 4 lacks its last field.
+    refused(
+        "version 4 without its last field",
+        &format!("04{}", &v3[2..]),
+        CompactError::Truncated,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Version 4: the time `unsaid_at`
+// ---------------------------------------------------------------------------
+
+/// Seen by "a" at 1 and un-said by its accepted word at 100.
+fn unsaid_state() -> State {
+    let mut s = State::new(hash(1));
+    let h = TestHeaders::default();
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(&mut s, &h, Input::Hint(Hint::new("a", HintStatus::Seen, 1)));
+    let taken = Hint::new("a", HintStatus::Accepted, 100);
+    step(&mut s, &h, Input::Hint(taken));
+    assert_eq!((s.word(), s.unsaid_at()), (&Word::Seen, Some(100)));
+    s
+}
+
+/// Word tag `03`; no evidence, not suspect; the two hints; the clock at 1; no
+/// re-ask, no instance, no competitor, no prior word, no measured length, not
+/// retaken; and the un-saying's time, `01 64`, the last field.
+const UNSAID: &str = concat!(
+    "0400",
+    "0000000000000000000000000000000000000000000000000000000000000001",
+    "030000",
+    "0201610064000161010100",
+    "0101",
+    "000000000000",
+    "0164",
+);
+
+#[test]
+fn unsaid_at_at_version_4() {
+    let s = unsaid_state();
+    assert_eq!(hex(&s.to_compact()), UNSAID);
+    let restored = State::from_compact(&unhex(UNSAID)).unwrap();
+    assert_eq!(restored, s);
+    // The same row as version 3, which has no such field, restores none: the
+    // `seen` it holds still stands to the replacement's guard.
+    let v3 = format!("03{}", &UNSAID[2..UNSAID.len() - 4]);
+    let from_3 = State::from_compact(&unhex(&v3)).unwrap();
+    assert_eq!(from_3.unsaid_at(), None);
+    assert_eq!(from_3.hints(), s.hints());
+    assert!(s.replacement_allowed(&params(), 160));
+    assert!(!from_3.replacement_allowed(&params(), u64::MAX));
+}
+
+#[test]
+fn version_4_refusals() {
+    for n in 0..UNSAID.len() / 2 {
+        refused("a prefix", &UNSAID[..2 * n], CompactError::Truncated);
+    }
+    let long = format!("{UNSAID}00");
+    refused("over-long", &long, CompactError::TrailingBytes);
+    let open = &UNSAID[..UNSAID.len() - 4];
+    let malformed = CompactError::Malformed;
+    refused("no flag", &format!("{open}02"), malformed("flag"));
+    refused(
+        "a time not in its shortest form",
+        &format!("{open}018000"),
+        malformed("varint not shortest"),
+    );
     refused(
         "a later version",
-        &format!("04{}", &v3[2..]),
-        CompactError::UnknownVersion(4),
+        &format!("05{}", &UNSAID[2..]),
+        CompactError::UnknownVersion(5),
     );
+}
+
+// ---------------------------------------------------------------------------
+// The rows 0.9.0 wrote
+// ---------------------------------------------------------------------------
+
+/// The word's name, the re-ask's and the clock a stored row reads back to.
+type Stored = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<u64>,
+    &'static str,
+);
+
+/// Rows the machine of 0.9.0 wrote, version 3, each with what it reads back
+/// to: its word and its clock as written, and its re-ask as written but for
+/// an `age` beside a word other than `announced` and `seen` and a
+/// `reannounce` beside a word other than `handed`, which 0.9.0 left there and
+/// a load drops.
+const VERSION_3: [Stored; 12] = [
+    (
+        "age beside announced",
+        "announced",
+        Some("age"),
+        Some(1),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000102000001",
+            "03617263000100010101050000000000"
+        ),
+    ),
+    (
+        "age beside seen",
+        "seen",
+        Some("age"),
+        Some(1),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000103000001",
+            "03617263010100010101050000000000"
+        ),
+    ),
+    (
+        "age beside conflicted",
+        "conflicted",
+        None,
+        Some(1),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000107010026",
+            "799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa921604ff0900000103617263",
+            "0001000101010500010026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa92",
+            "1604ff0901bf01010026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa9216",
+            "04ff0964010200060026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa9216",
+            "04ff090104000000000000000000000000000000000000000000000000000000000000000003",
+            "00000000000000000000000000000000000000000000000000000000000000006400f0a67227",
+            "cc922b25030f8d686492b9eadb5417a867a8c503d1754f1f33d057c700f0a67227cc922b2503",
+            "0f8d686492b9eadb5417a867a8c503d1754f1f33d057c7020001020000"
+        ),
+    ),
+    (
+        "age beside rejected",
+        "rejected",
+        None,
+        Some(1),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000106017200",
+            "000103617263000100010101050000000000"
+        ),
+    ),
+    (
+        "reannounce beside handed",
+        "handed",
+        Some("reannounce"),
+        None,
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000109000000",
+            "00010701036172630100000000"
+        ),
+    ),
+    (
+        "reannounce beside announced",
+        "announced",
+        None,
+        Some(62),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000102000001",
+            "03617263003e00013e01070000000000"
+        ),
+    ),
+    (
+        "reannounce beside built",
+        "built",
+        None,
+        None,
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000101000000",
+            "0001070000000000"
+        ),
+    ),
+    (
+        "reannounce beside conflicted",
+        "conflicted",
+        None,
+        None,
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000107010026",
+            "799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa921604ff0900000000010701",
+            "0361726301010026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa921604ff",
+            "0901bf01010026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa921604ff09",
+            "64010200060026799f2d2e3c4eff3897459139bc0a02649d75829e7d06be2498fa921604ff09",
+            "0104000000000000000000000000000000000000000000000000000000000000000003000000",
+            "00000000000000000000000000000000000000000000000000000000006400f0a67227cc922b",
+            "25030f8d686492b9eadb5417a867a8c503d1754f1f33d057c700f0a67227cc922b25030f8d68",
+            "6492b9eadb5417a867a8c503d1754f1f33d057c7020001090000"
+        ),
+    ),
+    (
+        "spend beside announced",
+        "announced",
+        Some("spend"),
+        Some(1),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000102000001",
+            "03617263000100010101060000000000"
+        ),
+    ),
+    (
+        "clock of the last hint",
+        "announced",
+        None,
+        Some(50),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000102000002",
+            "03617263003200036172630001000132000000000000"
+        ),
+    ),
+    (
+        "seen then accepted",
+        "seen",
+        None,
+        Some(50),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000103000002",
+            "03617263003200036172630101000132000000000000"
+        ),
+    ),
+    (
+        "mined",
+        "mined",
+        Some("recheck"),
+        Some(1),
+        concat!(
+            "0300000000000000000000000000000000000000000000000000000000000000000104010000",
+            "0000000000000000000000000000000000000000000000000000000000000165010200060000",
+            "0000000000000000000000000000000000000000000000000000000000000101040000000000",
+            "0000000000000000000000000000000000000000000000000000000400000000000000000000",
+            "00000000000000000000000000000000000000000000650074ef78db138fa73ecc32e19cb05d",
+            "52d3e624d9e29dc48fd6b3cc3bc4d6b50ff30074ef78db138fa73ecc32e19cb05d52d3e624d9",
+            "e29dc48fd6b3cc3bc4d6b50ff3010001036172630001000101000000000000"
+        ),
+    ),
+];
+
+fn name_of(word: &Word) -> &'static str {
+    match word {
+        Word::Unknown => "unknown",
+        Word::Built => "built",
+        Word::Handed => "handed",
+        Word::Announced => "announced",
+        Word::Seen => "seen",
+        Word::Mined(_) => "mined",
+        Word::Stale => "stale",
+        Word::Rejected { .. } => "rejected",
+        Word::Conflicted { .. } => "conflicted",
+        Word::Abandoned => "abandoned",
+    }
+}
+
+#[test]
+fn a_row_of_0_9_0_reads_back_to_its_word() {
+    for (name, word, reask, clock, row) in VERSION_3 {
+        let s = State::from_compact(&unhex(row)).unwrap();
+        assert_eq!(name_of(s.word()), word, "{name}");
+        assert_eq!(s.reask().map(Reask::label), reask, "{name}");
+        assert_eq!(s.last_hint_at(), clock, "{name}");
+        // What it writes now reads back equal.
+        assert_eq!(State::from_compact(&s.to_compact()), Ok(s), "{name}");
+    }
+}
+
+/// The rule on load is the same under every version the reader takes: the two
+/// re-asks that post are read and dropped beside a word they are not owed on,
+/// and a `mined` row then has its recheck due as any other does.
+#[test]
+fn a_stored_reask_that_posts_is_dropped_beside_another_word() {
+    // The word's tag, the byte after the id in a row of `State::new`.
+    let fresh = "00".to_owned() + &hash(1);
+    let words = [
+        ("00", "unknown"),
+        ("01", "built"),
+        ("02", "announced"),
+        ("03", "seen"),
+        ("05", "stale"),
+        ("0600", "rejected"),
+        ("0700", "conflicted"),
+        ("08", "abandoned"),
+    ];
+    for (version, tail) in [
+        ("01", ""),
+        ("02", "00000000"),
+        ("03", "0000000000"),
+        ("04", "000000000000"),
+    ] {
+        for (tag, word) in words {
+            for (reask, label) in [("05", "age"), ("06", "spend"), ("07", "reannounce")] {
+                if (version, reask) == ("01", "07") {
+                    continue; // Version 1 has no such tag.
+                }
+                // No evidence, not suspect, no hint, no clock, then the re-ask.
+                let row = format!("{version}{fresh}{tag}0000000001{reask}{tail}");
+                let s = State::from_compact(&unhex(&row)).unwrap();
+                assert_eq!(name_of(s.word()), word, "{row}");
+                let kept = match label {
+                    "age" => matches!(word, "announced" | "seen"),
+                    "reannounce" => false,
+                    _ => true,
+                };
+                let want = kept.then_some(label);
+                assert_eq!(s.reask().map(Reask::label), want, "{row}");
+            }
+        }
+    }
+    let mined = VERSION_3[11].4;
+    assert_eq!(
+        name_of(State::from_compact(&unhex(mined)).unwrap().word()),
+        "mined"
+    );
+    assert!(mined.ends_with("000000000000"));
+    let with_age = format!("{}01050000000000", &mined[..mined.len() - 12]);
+    let s = State::from_compact(&unhex(&with_age)).unwrap();
+    assert_eq!(s.reask(), Some(&Reask::Recheck));
 }
 
 // ---------------------------------------------------------------------------

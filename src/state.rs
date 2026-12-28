@@ -4,6 +4,7 @@ use crate::{
     Timestamp, TxId, AMBIGUOUS_TX_LEN,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Inclusion backed by an immutable checked capability; height is derived.
@@ -639,6 +640,7 @@ pub struct State {
     prior: Option<Word>,
     tx_len: Option<u64>,
     retaken: bool,
+    unsaid_at: Option<Timestamp>,
 }
 impl State {
     /// Birth with no chain claim or stored evidence, as in `Tracker.State.init`.
@@ -688,6 +690,7 @@ impl State {
             prior: None,
             tx_len,
             retaken: false,
+            unsaid_at: None,
         }
     }
     /// The host's tracked transaction.
@@ -724,6 +727,38 @@ impl State {
     #[must_use]
     pub fn last_hint_at(&self) -> Option<Timestamp> {
         self.last_hint_at
+    }
+    /// The time of the hint that last un-said `seen`
+    /// (`Tracker.State.unsaidAt`): some instance's newest word was `seen`
+    /// before it, and after it no instance's is. `None` until such a hint,
+    /// and nothing but such a hint writes it. The age re-ask never reads it;
+    /// [`State::replacement_allowed`] does.
+    #[must_use]
+    pub fn unsaid_at(&self) -> Option<Timestamp> {
+        self.unsaid_at
+    }
+    /// Whether the host may open a replacement spend of this transaction's
+    /// inputs at `now` (`Broadcaster.replacementAllowed`). All three hold:
+    ///
+    /// - the word is `Announced` or `Seen` and its clock
+    ///   ([`State::last_hint_at`]) is one age threshold old;
+    /// - no instance's newest word is `seen`;
+    /// - the last un-saying ([`State::unsaid_at`]) is one age threshold old,
+    ///   or there is none and the word is not `Seen`. A `Seen` word with none
+    ///   is a `seen` that still stands, whatever hints the state holds, and
+    ///   is refused at every moment.
+    ///
+    /// It answers from the state alone and moves nothing. A return from a
+    /// conflict empties the clock, so it answers `false` until a tick has
+    /// started the clock and one threshold has passed since.
+    #[must_use]
+    pub fn replacement_allowed(&self, params: &Params, now: Timestamp) -> bool {
+        self.age_due(params, now)
+            && !seen_stands(&self.hints)
+            && match self.unsaid_at {
+                Some(_) => aged(self.unsaid_at, params, now),
+                None => self.word != Word::Seen,
+            }
     }
     /// The next re-ask, which the host must execute and feed back. There is
     /// one slot and it holds the newest: a host carries out a pending re-ask
@@ -889,14 +924,13 @@ impl State {
             self.reask = None;
         }
     }
-    /// The compact byte form (bsv-stack-lean #92), version 3: a version byte,
+    /// The compact byte form (bsv-stack-lean #92), version 4: a version byte,
     /// the txid, the word, the evidence, the suspect mark, the hints, the last
     /// hint time, the re-ask, the instances of [`State::handed_to`], the
     /// record of a conflict ([`State::rivals`]), the word held when it began
-    /// ([`State::prior`]), the measured length ([`State::tx_len`]) and the
-    /// mark of [`State::retaken`]. The layout is in the source of
-    /// `src/compact.rs`; the
-    /// version byte changes when the layout does, so a later release tells an
+    /// ([`State::prior`]), the measured length ([`State::tx_len`]), the mark
+    /// of [`State::retaken`] and [`State::unsaid_at`]. The layout is in the
+    /// source of `src/compact.rs`; the version byte changes when the layout does, so a later release tells an
     /// earlier layout from its own rather than misreading it.
     #[must_use]
     pub fn to_compact(&self) -> Vec<u8> {
@@ -913,6 +947,7 @@ impl State {
             prior: self.prior.as_ref(),
             tx_len: self.tx_len,
             retaken: self.retaken,
+            unsaid_at: self.unsaid_at,
         })
     }
     /// Restore a state from [`State::to_compact`]'s bytes.
@@ -950,8 +985,16 @@ impl State {
     /// earlier prerelease wrote from a node's verdict that named the
     /// transaction itself, is refused.
     ///
-    /// [`State::retaken`] returns from a version 3 row; a row of version 1 or
-    /// 2 was written before the take's door and restores `false`.
+    /// [`State::retaken`] returns from a row of version 3 or later; a row of
+    /// version 1 or 2 was written before the take's door and restores
+    /// `false`. [`State::unsaid_at`] returns from a version 4 row; an earlier
+    /// row restores `None`, so a `seen` word it held is a `seen` that still
+    /// stands to [`State::replacement_allowed`].
+    ///
+    /// A stored [`Reask::Age`] beside any word but `announced` and `seen` is
+    /// dropped, and so is a stored [`Reask::Reannounce`] beside any word but
+    /// `handed`, from a row of any version: an earlier release left them
+    /// there, and no step writes them there now.
     ///
     /// The measured length returns as it was written: a row of version 2 or
     /// later restores [`State::tx_len`], and a version 1 row restores
@@ -961,15 +1004,15 @@ impl State {
     /// of it, and a host that later hands its bytes meets
     /// [`State::measure`]'s rules.
     ///
-    /// Every other field returns exactly: a state whose word is not `mined`,
-    /// or that was already suspect with a re-ask pending, restores equal to
-    /// the state that wrote the bytes, and a restored state writes bytes that
+    /// Every other field returns exactly: a state this release wrote restores
+    /// equal to itself where its word is not `mined`, or where it was already
+    /// suspect with a re-ask pending, and a restored state writes bytes that
     /// restore equal to it.
     ///
     /// # Errors
     ///
     /// [`CompactError::UnknownVersion`] for a version this crate does not
-    /// read (it reads 1, 2 and 3; a version 1 row restores with no instance),
+    /// read (it reads 1 to 4; a version 1 row restores with no instance),
     /// [`CompactError::Truncated`], [`CompactError::TrailingBytes`] and
     /// [`CompactError::Malformed`] for bytes the encoder never writes (a
     /// `mined` word with no stored proof among them), and
@@ -1006,7 +1049,16 @@ impl State {
             prior: parts.prior,
             tx_len: parts.tx_len,
             retaken: parts.retaken,
+            unsaid_at: parts.unsaid_at,
         };
+        // An earlier release left the two acts that post beside words they
+        // are not owed on: dropped here, before the recheck of `mined`.
+        if !state.in_hint_tier() && state.reask == Some(Reask::Age) {
+            state.reask = None;
+        }
+        if state.word != Word::Handed {
+            state.clear_reannounce();
+        }
         if mined {
             state.suspect = true;
             state.reask.get_or_insert(Reask::Recheck);
@@ -1136,10 +1188,10 @@ impl State {
             _ => {}
         }
         // A hint that moves the word empties the list (`Tracker.onHint`): a
-        // take is not unsaid by another instance's silence.
-        // One that takes a `Handed` word clears a pending `Reannounce`: an
-        // instance holds the bytes. It starts the age clock too; a hint that leaves the word where it
-        // was restarts nothing (`Tracker.NoUnmovingHintsDelay`).
+        // take is not unsaid by another instance's silence. One that takes a
+        // `Handed` word clears a pending `Reannounce`: an instance holds the
+        // bytes. It starts the age clock too; a hint that leaves the word
+        // where it was restarts nothing (`Tracker.NoUnmovingHintsDelay`).
         if self.word != before {
             self.handed_to.clear();
             self.clear_reannounce();
@@ -1148,7 +1200,12 @@ impl State {
         if !agrees(&self.word, &hint.status) {
             self.reask = Some(Reask::Hint(hint.clone()));
         }
+        // `Tracker.unsaysLastSeen`: the last standing `seen` un-said.
+        let (stood, observed) = (seen_stands(&self.hints), hint.observed);
         self.hints.insert(0, hint);
+        if stood && !seen_stands(&self.hints) {
+            self.unsaid_at = Some(observed);
+        }
     }
 
     fn on_host(&mut self, params: &Params, action: &HostAction) {
@@ -1309,11 +1366,12 @@ impl State {
     /// `Tracker.onCompetitor`, in order: the tracked txid itself is refused
     /// (a competitor is another transaction); then the competitor's own
     /// length, read from its bytes and never the tracked transaction's
-    /// measure; then the header check. A checked competitor clears a
-    /// pending `Age` or `Reannounce` and writes `Conflicted` with itself at the front and goes on the record with its
-    /// proof and length, the word of this moment kept as the prior word when
-    /// the conflict begins, unless the word is `Mined`, whose proof is
-    /// re-asked instead. The list of instances is untouched.
+    /// measure; then the header check. A checked competitor clears a pending
+    /// `Age` or `Reannounce`, writes `Conflicted` with itself at the front
+    /// and goes on the record with its proof and length, the word of this
+    /// moment kept as the prior word when the conflict begins, unless the
+    /// word is `Mined`, whose proof is re-asked instead. The list of
+    /// instances is untouched.
     fn on_competitor<H: Headers + ?Sized>(
         &mut self,
         headers: &H,
@@ -1677,6 +1735,15 @@ pub(crate) fn leave_word(prior: Option<&Word>) -> Word {
         Some(Word::Mined(_) | Word::Conflicted { .. }) | None => Word::Unknown,
         Some(word) => word.clone(),
     }
+}
+
+/// `Tracker.seenStands`: some instance's newest word is `seen`. The list is
+/// newest first, so an instance's newest is its first.
+fn seen_stands(hints: &[Hint]) -> bool {
+    let mut heard = BTreeSet::new();
+    hints
+        .iter()
+        .any(|h| heard.insert(h.source.as_str()) && h.status == HintStatus::Seen)
 }
 
 /// Whether a moment is one age threshold old at `now`; no moment is not. Lean
