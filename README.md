@@ -427,8 +427,9 @@ cargo build --locked --target wasm32-unknown-unknown --features wasm
 
 `.github/workflows/ci.yml` runs `test`, `fmt`, `clippy`, `vectors`, `wasm32`
 and `locks`, the six checks each line requires, on every PR and push to `main`
-and `beta`, with `msrv`, `machete` (non-blocking), `secrets` and `actionlint`
-beside them; `.github/workflows/lines.yml` runs the direction rule's check of
+and `beta`, with `msrv`, `bsv-rs-0-11` (the suite and the wasm32 build with
+bsv-rs 0.11.2, the low end of the range; `beta` requires it), `machete`
+(non-blocking), `secrets` and `actionlint` beside them; `.github/workflows/lines.yml` runs the direction rule's check of
 each line, `main-in-beta` on `beta` and `beta-born` on `main` (every change is
 born on `beta`, `RELEASING.md`). The
 `vectors` job runs by name the eight chain-event envelope vectors, the ARC
