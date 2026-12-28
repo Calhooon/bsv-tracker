@@ -1836,3 +1836,40 @@ Two of the crate's own fail the same way: `a_conflicted_row_that_lists_itself_is
 **The compact form**, `tests/compact_golden.rs`. The version 2 goldens of 0.9.0-beta.11 stand unmoved as rows that restore; version 3 is checked as their relation (the opening byte `03`, one byte `00` at the end) and spelled whole for a retaken state and a fresh one. Every prefix, one byte too many, a mark that is no flag and version 4 are refused. A mined state whose path holds a duplicate leaf, a coinbase's one leaf and three levels each restores to the state that wrote it.
 
 **The pace**, `tests/pace_rows.rs`: the copy's sha256, its 53 rows through `pace::next_act`, its defaults, and a wait under one second refused.
+
+## The age clock, the re-asks that post and the un-saying of a `seen` (2026-12-28)
+
+[SRC] bsv-stack-lean at `66c54151a80203f901633b30b0589bdc25e9254c`, `lean/Tracker.lean` (blob `6d424040`). `docs/SPEC.md`, "The age clock and the one slot", is the table of what each item answers.
+
+**The rows file** (sha256 `d855977022c78f3c73490d0139bd5603b2af09b92c1e135457ff6a793f3e88aa`) gains one group after the 128 rows it held, which are as they were in every field: `clock`, the 77 `#guard` lines of `Tracker.HandedRows` from "The age clock (#272)" through the row `conflictedA`. No expected value of an older row moved. A row of the group may start from `merged.<word>`, a word and nothing else, which the replay reads from its compact bytes. Of the group, 27 rows run under the latch and 50 under the machine with the doors; the 27 run through the doors as well.
+
+**The pace's rows** (sha256 `4fa61e93495f935c64eb8488fccbeceace072bccd00f16873951e2bd6f403a0e`): the same 53 rows with the same answers. The words of two rows (`taken-no-push-block-0`, `taken-pushed-received`), of one field and the file's date, record and pins moved.
+
+**The scenario** `reorg_announced_nobody_hears_go_server_ts_client_shape` (`tests/scenarios.rs`), rows 11 and 12: a `stale` word that meets a spend attempt reads the pending hint's re-ask, where it read `spend`.
+
+**Three passes a host makes**, `tests/age_clock.rs`, each red on the code before this change: a named competitor and the age ask are both owed; a return from a conflict asks again and posts nothing; a spend attempt leaves the pending re-ask.
+
+**The compact form**, `tests/compact_golden.rs`. The version 2 goldens stand unmoved, version 3 is checked as their relation and as rows that restore, and version 4 as the relation of that (the opening byte `04`, one byte `00` at the end), spelled whole for a state whose `seen` was un-said at 100. Twelve rows the machine of 0.9.0 wrote are pinned as bytes with the word, the clock and the re-ask each reads back to. A stored `age` or `reannounce` beside a word it is not owed on is dropped from a row of versions 1, 2, 3 and 4.
+
+**The properties**, 256 cases each, in `tests/recheck_properties.rs`: `ageOnly_runRecheck`, `reannounceOnly_runRecheck`, `unmovedWordFallsDue`, `return_empties_clock`, `unsaidAt_only_by_unsaying`, `replacement_refused_and_kept`.
+
+[X] Sixteen faults planted in `src/state.rs`, one at a time and reverted after, the full suite run each time:
+
+| the fault | the tests that failed |
+|---|---|
+| the clock moved by every hint | `a_couriers_mempool_presence_announces_a_built_word_and_writes_no_chain_word`, `a_hint_on_a_word_it_does_not_move_starts_no_clock`, `a_hint_that_moves_nothing_restarts_nothing`, `a_hint_that_moves_the_word_starts_the_clock` and 14 more |
+| a tick starts no clock | `a_return_from_a_conflict_is_no_reason_to_replace`, `a_seen_word_nobody_unsaid_is_refused_at_every_moment`, `a_tick_starts_an_empty_clock_and_schedules_nothing_then`, `a_word_with_no_clock_is_shut_until_a_tick_and_one_threshold` and 3 more |
+| the tick that starts the clock also asks | `a_tick_starts_an_empty_clock_and_schedules_nothing_then`, `return_empties_clock`, `rows_of_record_recheck`, `witness_2_a_return_from_a_conflict_asks_again_and_posts_nothing` |
+| a return keeps the clock | `a_return_from_a_conflict_is_no_reason_to_replace`, `a_tick_starts_an_empty_clock_and_schedules_nothing_then`, `return_empties_clock`, `returned_with_the_record_marked` and 2 more |
+| a pending `Age` outlives the evidence | `ageOnly_runRecheck`, `evidence_that_ends_a_payment_clears_the_reasks_that_post`, `rows_of_record_recheck` |
+| a pending `Reannounce` outlives the evidence | `evidence_that_ends_a_payment_clears_the_reasks_that_post`, `handOver_clears_reannounce`, `reannounceOnly_runRecheck`, `rows_of_record_recheck` |
+| a take keeps a pending `Reannounce` | `a_take_and_the_last_discharge_clear_a_reannounce`, `handOver_clears_reannounce`, `handed_arm_hand_over_leaves_abandoned_whole_and_writes_no_other_word`, `presence_from_handed` and 2 more |
+| the last discharge keeps it | `a_take_and_the_last_discharge_clear_a_reannounce`, `reannounceOnly_runRecheck`, `rows_of_record_recheck` |
+| a spend attempt asks on `stale` too | `a_spend_attempt_writes_spend_on_mined_and_conflicted_alone`, `reorg_announced_nobody_hears_go_server_ts_client_shape`, `rows_of_record_recheck` |
+| a spend attempt asks on `mined` alone | `a_spend_attempt_writes_spend_on_mined_and_conflicted_alone`, `rows_of_record_recheck` |
+| every hint that is no `seen` writes the un-saying | `a_return_from_a_conflict_is_no_reason_to_replace`, `a_seen_word_nobody_unsaid_is_refused_at_every_moment`, `after_the_last_seen_is_unsaid_it_waits_one_threshold`, `an_announced_word_is_open_one_threshold_after_it_moved` and 11 more |
+| the guard passes a `seen` word nobody un-said | `a_seen_word_nobody_unsaid_is_refused_at_every_moment`, `unsaid_at_at_version_4` |
+| the guard waits for no un-saying | `a_seen_word_nobody_unsaid_is_refused_at_every_moment`, `after_the_last_seen_is_unsaid_it_waits_one_threshold` |
+| the guard reads no newest word | `after_the_last_seen_is_unsaid_it_waits_one_threshold`, `replacement_refused_and_kept` |
+| a load keeps a stored `Age` | `a_row_of_0_9_0_reads_back_to_its_word`, `a_stored_reask_that_posts_is_dropped_beside_another_word` |
+| a load keeps a stored `Reannounce` | `a_row_of_0_9_0_reads_back_to_its_word`, `a_stored_reask_that_posts_is_dropped_beside_another_word` |
