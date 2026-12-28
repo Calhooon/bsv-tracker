@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-The age clock counts from the last hint that moved the word, and a re-ask is never lost. The compact form moves to version 4. This change is released only together with the host change of Calhooon/bsv-wallet-cli#847.
+The age clock counts from the last hint that moved the word. A state holds one re-ask, which a step may replace, so not losing one is the host's duty. The compact form moves to version 4. This change is released only together with the host change of Calhooon/bsv-wallet-cli#847.
 
 ### Hosts: what a host changes
 
@@ -19,7 +19,7 @@ The age clock counts from the last hint that moved the word, and a re-ask is nev
 - **A hint's time is when the host heard it**, never a time the instance states (#111).
 - **A `stale` creator is read as `seen` before the spend guard is asked**, and the host's own rule about `seen` answers for it; with no rule the host refuses (#110). No code of the guard changes.
 - **`State::replacement_allowed(&params, now)` is the guard of a replacement spend**: a host that spends a stranded transaction's inputs again asks it first. It holds when the age is due on the word's clock, no instance's newest word is `seen`, and the hint that un-said the last `seen` (`State::unsaid_at`, new) is one threshold old. A `seen` word that no hint un-said is refused at every moment. After a return from a conflict it is refused until a tick has started the clock and one threshold has passed; a row 0.9.0 stored after such a return is no exception ("Stored rows", below) (#111).
-- **The list of host obligations states four duties** (`README.md`, "Evidence and host obligations"; no code changes). A host's rule allows a received coin from `seen` on, and never on `announced` or below. A broadcaster's body that names no txid is fed only as the answer to the request the host made for that transaction. A repeated hint is fed once. And the count `offers_nobody_took` is one for each re-offer that a broadcaster answered and did not take: the opening post is not counted, and an error for the call, a timeout or silence is "could not look" and counts for nothing (#80).
+- **The list of host obligations also states these duties** (`README.md`, "Evidence and host obligations"; no code changes). A host's rule allows a received coin from `seen` on, and never on `announced` or below. A broadcaster's body that names no txid is fed only as the answer to the request the host made for that transaction. A repeated hint is fed once. And the count `offers_nobody_took` is one for each re-offer that a broadcaster answered and did not take: the opening post is not counted, and an error for the call, a timeout or silence is "could not look" and counts for nothing (#80).
 
 **Stored rows**
 
