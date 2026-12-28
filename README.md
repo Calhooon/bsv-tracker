@@ -146,7 +146,10 @@ and the pace:
   and a hint fed again is entered again.
 - Give a hint, as its time, the moment the host heard it (`Hint::observed`),
   never a time the instance states. The age clock and `State::unsaid_at` are
-  read from that time and compared with the host's own ticks.
+  read from that time and compared with the host's own ticks. Store the state
+  after the tick that starts a clock, which changes the clock alone, and, where
+  inputs are kept and replayed, keep that tick's time with them: otherwise the
+  wait starts over at every load and the age never falls due.
 - Lose no re-ask. A state holds one, the newest, and a step may replace it: a
   host that keeps `State::reask()` as its slot carries out a pending re-ask
   before it feeds the next input.
