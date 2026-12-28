@@ -585,6 +585,89 @@ fn a_stored_step_that_decodes_as_a_transaction_is_refused() {
     ));
 }
 
+/// A path with a leaf outside its tree (an offset no node of a tree of that
+/// many levels has), under either end of the bsv-rs range. bsv-rs 0.12 refuses
+/// the path, so no constructor yields a proof and a row that holds one restores
+/// nothing. bsv-rs 0.11 reads it and nothing here refuses it: the proof reduces
+/// to the root of the same path inside its tree, and proves only that. The
+/// crate's answer is bsv-rs's own, the same at each of its doors.
+#[test]
+fn a_leaf_outside_its_tree_is_refused_or_proves_only_what_the_path_inside_proves() {
+    let raw = tx_bytes(7, STATED_LEN as usize);
+    let txid = txid_of(&raw);
+    let tx = |offset| MerklePathLeaf::new_txid(offset, txid.parse().unwrap());
+    let node = |offset, n| MerklePathLeaf::new(offset, hash(n).parse().unwrap());
+    for (name, outside, inside) in [
+        (
+            "level 0",
+            vec![vec![tx(2), node(3, 2)]],
+            vec![vec![tx(0), node(1, 2)]],
+        ),
+        (
+            "both levels",
+            vec![vec![tx(4), node(5, 2)], vec![node(3, 3)]],
+            vec![vec![tx(0), node(1, 2)], vec![node(1, 3)]],
+        ),
+        (
+            "a spare leaf at level 1",
+            vec![vec![tx(0), node(1, 2)], vec![node(1, 3), node(2, 4)]],
+            vec![vec![tx(0), node(1, 2)], vec![node(1, 3)]],
+        ),
+    ] {
+        let read = MerklePath::new_unchecked(10, outside.clone()).is_ok();
+        let outside = MerklePath {
+            block_height: 10,
+            path: outside,
+        };
+        let inside = Proof::new(&raw, MerklePath::new(10, inside).unwrap()).unwrap();
+        for built in [
+            Proof::new(&raw, outside.clone()),
+            Proof::with_stated_len(&txid, STATED_LEN, outside),
+        ] {
+            match built {
+                Ok(p) => {
+                    assert!(read, "{name}");
+                    assert_eq!(p.root(), inside.root(), "{name}");
+                }
+                Err(fault) => {
+                    assert!(!read, "{name}");
+                    assert!(matches!(fault, CheckError::InvalidProof(_)), "{name}");
+                }
+            }
+        }
+    }
+
+    // The row of a mined word, its two leaves moved from 0 and 1 to 2 and 3.
+    let p = proof_of(&raw, 10, 2);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 10);
+    let mut s = State::measured(&raw);
+    step(&mut s, &h, Input::Evidence(Evidence::Proof(p)));
+    let mut row = s.to_compact();
+    // One level of two leaves: a leaf is its offset, its flags, the id's tag
+    // and the 32 bytes.
+    let leaves = find(&row, &[1, 2, 0, 6, 0], 0) + 2;
+    assert_eq!(row[leaves + 3..leaves + 35], hex_bytes(&txid));
+    assert_eq!(row[leaves + 35..leaves + 38], [1, 4, 0]);
+    row[leaves] = 2;
+    row[leaves + 35] = 3;
+    let moved = vec![vec![tx(2), node(3, 2)]];
+    match State::from_compact(&row) {
+        Ok(restored) => {
+            assert!(MerklePath::new_unchecked(10, moved).is_ok());
+            assert!(restored.suspect());
+            assert_eq!(restored.reask(), Some(&Reask::Recheck));
+        }
+        Err(fault) => {
+            assert!(MerklePath::new_unchecked(10, moved).is_err());
+            assert!(matches!(
+                fault,
+                CompactError::Evidence(CheckError::InvalidProof(_))
+            ));
+        }
+    }
+}
+
 /// A competitor is another transaction: a stored row whose competitor is the
 /// tracked transaction is refused, whatever case the competitor's id is
 /// written in. The form keeps an id that is not lower case as text.

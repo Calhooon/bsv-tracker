@@ -22,7 +22,10 @@ without giving this crate a network client or a periodic chain scan.
 bsv-tracker = "0.9.0"
 ```
 
-The crate needs Rust 1.88 or newer (`rust-version` in `Cargo.toml`). Enable
+From 0.10 the crate accepts bsv-rs 0.11.2 or later, below 0.13. It needs Rust
+1.88 or newer with bsv-rs 0.11 (`rust-version` in `Cargo.toml`), and 1.89 or
+newer where the build resolves bsv-rs 0.12. A build holds one bsv-rs, the
+host's own (`cargo tree -d` shows a second). Enable
 the `wasm` feature for a wasm host. `Cargo.toml` disables the SDK's default
 features and enables transaction types; it adds no HTTP client or async
 runtime.
