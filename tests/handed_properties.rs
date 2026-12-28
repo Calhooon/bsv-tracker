@@ -345,24 +345,22 @@ fn handOver_writes_no_other_word() {
     reached("neither unknown nor built", &n);
 }
 
-/// A hand-over clears a pending `reannounce` on every word but `abandoned`:
-/// on `handed`, and on a word a take or evidence wrote while it was pending.
+/// A hand-over clears a pending `reannounce`, which stands beside `handed`
+/// alone (`ReannounceOnlyWhereHanded`; `tests/recheck_properties.rs`,
+/// `reannounceOnly_runRecheck`, asks it over both machines).
 #[test]
 fn handOver_clears_reannounce() {
-    let (n, other) = (Cell::new(0), Cell::new(0));
+    let n = Cell::new(0);
     each_state(|e| {
-        if e.after.word() != &Word::Abandoned && e.after.reask() == Some(&Reask::Reannounce) {
+        if e.after.reask() == Some(&Reask::Reannounce) {
             n.set(n.get() + 1);
-            if e.after.word() != &Word::Handed {
-                other.set(other.get() + 1);
-            }
+            prop_assert_eq!(e.after.word(), &Word::Handed);
             let t = play(e.after, e.h, hand_over(instance(e), e.clock));
             prop_assert_eq!(t.reask(), None);
         }
         Ok(())
     });
     reached("a pending reannounce", &n);
-    reached("a pending reannounce beside another word", &other);
 }
 
 /// Statement 11: an abandoned template is never announced: the hand-over
@@ -525,22 +523,28 @@ fn built_never_ages() {
 // The hints
 // ---------------------------------------------------------------------------
 
-/// Statement 3: from `handed` a courier's presence writes `announced` and
-/// schedules no re-ask.
+/// Statement 3: from `handed` a courier's presence writes `announced`,
+/// schedules no re-ask and clears a pending `reannounce`; any other pending
+/// re-ask stays.
 #[test]
 fn presence_from_handed() {
-    let n = Cell::new(0);
+    let (n, cleared) = (Cell::new(0), Cell::new(0));
     each_state(|e| {
         if e.after.word() == &Word::Handed {
             n.set(n.get() + 1);
             let k = hint_of(7, INSTANCES[usize::from(e.b) % 4], 1, e.clock);
             let t = play(e.after, e.h, Input::Hint(k));
             prop_assert_eq!(t.word(), &Word::Announced);
-            prop_assert_eq!(t.reask(), e.after.reask());
+            let kept = e.after.reask().filter(|r| **r != Reask::Reannounce);
+            if kept != e.after.reask() {
+                cleared.set(cleared.get() + 1);
+            }
+            prop_assert_eq!(t.reask(), kept);
         }
         Ok(())
     });
     reached("handed", &n);
+    reached("a pending reannounce", &cleared);
 }
 
 /// No hint lowers `handed`: after any hint the word is `handed`, `announced`

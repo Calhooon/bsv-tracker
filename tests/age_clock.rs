@@ -22,14 +22,39 @@ fn host(action: HostAction) -> Input {
 fn tick(now: u64) -> Input {
     host(HostAction::Tick(now))
 }
+fn hand(instance: &str, at: u64) -> Input {
+    host(HostAction::HandOver {
+        instance: instance.into(),
+        at,
+    })
+}
+fn discharge(instance: &str) -> Input {
+    host(HostAction::Discharge {
+        instance: instance.into(),
+    })
+}
 fn says(source: &str, status: HintStatus, at: u64) -> Input {
     Input::Hint(Hint::new(source, status, at))
+}
+fn double_spend(rival: &str, at: u64) -> Input {
+    says(
+        "arc",
+        HintStatus::DoubleSpend {
+            competitors: vec![rival.into()],
+        },
+        at,
+    )
 }
 fn verdict(v: NodeVerdict) -> Input {
     Input::Evidence(Evidence::Verdict(v))
 }
 fn rejected() -> NodeVerdict {
     NodeVerdict::Rejected { reason: "r".into() }
+}
+fn named(rival: &str) -> NodeVerdict {
+    NodeVerdict::Conflicted {
+        competitors: vec![rival.into()],
+    }
 }
 
 /// `built`, then `announced` by an acceptance at `at`.
@@ -157,4 +182,72 @@ fn a_tick_starts_an_empty_clock_and_schedules_nothing_then() {
     let before = built.clone();
     step(&mut built, &h, tick(1_000));
     assert_eq!(built, before);
+}
+
+/// `clearAge` and `clearReannounce` at `onCompetitor` and `onVerdict`: the
+/// word leaves, and the act that posts goes with it. Every other pending
+/// re-ask stays.
+#[test]
+fn evidence_that_ends_a_payment_clears_the_reasks_that_post() {
+    let (p, h) = rival_mined();
+    let evidence = [
+        Input::Evidence(Evidence::Competitor(p)),
+        verdict(rejected()),
+        verdict(named(&hash(7))),
+    ];
+    let mut aged = announced(1);
+    step(&mut aged, &h, tick(61));
+    assert_eq!(aged.reask(), Some(&Reask::Age));
+    let mut handed = State::new(hash(1));
+    step(&mut handed, &h, hand("arc", 1));
+    step(&mut handed, &h, tick(61));
+    assert_eq!(handed.reask(), Some(&Reask::Reannounce));
+    let mut hinted = announced(1);
+    step(&mut hinted, &h, double_spend(&hash(7), 5));
+    let kept = hinted.reask().cloned();
+    assert!(matches!(kept, Some(Reask::Hint(_))));
+    for input in evidence {
+        for before in [&aged, &handed] {
+            let mut s = before.clone();
+            step(&mut s, &h, input.clone());
+            assert!(s.word().chain().is_some());
+            assert_eq!(s.reask(), None, "{input:?}");
+            step(&mut s, &h, tick(9_000));
+            assert_eq!(s.reask(), None, "{input:?}");
+        }
+        let mut s = hinted.clone();
+        step(&mut s, &h, input.clone());
+        assert_eq!(s.reask(), kept.as_ref(), "{input:?}");
+    }
+}
+
+/// A take of a `handed` word and the discharge of the last instance clear a
+/// pending `Reannounce`; a refusal and the discharge of one of two do not.
+#[test]
+fn a_take_and_the_last_discharge_clear_a_reannounce() {
+    let h = TestHeaders::default();
+    let mut pending = State::new(hash(1));
+    step(&mut pending, &h, hand("arc", 1));
+    step(&mut pending, &h, hand("taal", 2));
+    step(&mut pending, &h, tick(61));
+    assert_eq!(pending.reask(), Some(&Reask::Reannounce));
+    for status in [
+        HintStatus::Accepted,
+        HintStatus::Seen,
+        HintStatus::MempoolPresent {
+            source: "courier".into(),
+        },
+    ] {
+        let mut s = pending.clone();
+        step(&mut s, &h, says("arc", status.clone(), 62));
+        assert_ne!(s.word(), &Word::Handed);
+        assert_eq!(s.reask(), None, "{status:?}");
+    }
+    let mut s = pending.clone();
+    step(&mut s, &h, discharge("arc"));
+    assert_eq!(s.word(), &Word::Handed);
+    assert_eq!(s.reask(), Some(&Reask::Reannounce));
+    step(&mut s, &h, discharge("taal"));
+    assert_eq!(s.word(), &Word::Built);
+    assert_eq!(s.reask(), None);
 }

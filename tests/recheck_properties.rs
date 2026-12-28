@@ -1199,6 +1199,140 @@ fn retaken_only_by_the_door() {
 }
 
 // ---------------------------------------------------------------------------
+// The age clock and the re-asks that post
+// ---------------------------------------------------------------------------
+
+/// `Tracker.HintTier`: a word a broadcaster's word wrote.
+fn HintTier(w: &Word) -> bool {
+    matches!(w, Word::Announced | Word::Seen)
+}
+
+/// Along every run of either machine a pending `age` stands only beside
+/// `announced` or `seen` (`AgeOnlyWhereTaken`).
+#[test]
+fn ageOnly_runRecheck() {
+    let (n, cleared) = (Cell::new(0), Cell::new(0));
+    each_step(|e| {
+        let pending = |s: &State| s.reask() == Some(&Reask::Age);
+        if pending(e.after) {
+            hit(&n);
+            prop_assert!(HintTier(e.after.word()), "{:?}", e.after.word());
+        }
+        if pending(e.before) && !HintTier(e.after.word()) {
+            hit(&cleared);
+        }
+        Ok(())
+    });
+    reached("a pending age", &n);
+    reached("a word that left with an age pending", &cleared);
+}
+
+/// Along every run of either machine a pending `reannounce` stands only
+/// beside `handed` (`ReannounceOnlyWhereHanded`). Each `handed` state is taken
+/// to a pending one by a tick, and every way out of it is played.
+#[test]
+fn reannounceOnly_runRecheck() {
+    let (n, cleared) = (Cell::new(0), Cell::new(0));
+    let holds = |s: &State| s.reask() != Some(&Reask::Reannounce) || s.word() == &Word::Handed;
+    each_state(|e| {
+        prop_assert!(holds(e.after), "{:?}", e.after.word());
+        if e.after.word() != &Word::Handed {
+            return Ok(());
+        }
+        hit(&n);
+        let (pending, _) = play(e.after, e.p, e.h, Input::Host(HostAction::Tick(90_000)));
+        prop_assert_eq!(pending.reask(), Some(&Reask::Reannounce));
+        let rival = competitor(COMPETITORS[0], 1, 20);
+        let mut h = e.h.clone();
+        h.fault = false;
+        h.insert(&rival, block(1));
+        let mut ways = vec![
+            Input::Host(HostAction::EndHold),
+            Input::Evidence(Evidence::Competitor(rival)),
+            Input::Evidence(Evidence::Verdict(NodeVerdict::Rejected {
+                reason: "465".into(),
+            })),
+            says(vec![hash(50)]),
+        ];
+        ways.extend(every_hint(e).into_iter().map(Input::Hint));
+        ways.extend(pending.handed_to().iter().map(|held| {
+            Input::Host(HostAction::Discharge {
+                instance: held.instance.clone(),
+            })
+        }));
+        for way in ways {
+            let (t, _) = play(&pending, e.p, &h, way);
+            prop_assert!(holds(&t), "{:?}", t.word());
+            if t.word() != &Word::Handed {
+                hit(&cleared);
+                let later = Input::Host(HostAction::Tick(99_000));
+                prop_assert!(holds(&play(&t, e.p, &h, later).0));
+            }
+        }
+        Ok(())
+    });
+    reached("handed", &n);
+    reached("a word that left with a reannounce pending", &cleared);
+}
+
+/// No input that is no evidence moves the clock of an `announced` or `seen`
+/// word it leaves where it was, and the tick one threshold after that clock
+/// schedules the age re-ask, whatever is pending; so an unmoved word falls due
+/// whatever stood between.
+#[test]
+fn unmovedWordFallsDue() {
+    let (kept, hints) = (Cell::new(0), Cell::new(0));
+    each_step(|e| {
+        let (Some(t), true) = (e.before.last_hint_at(), HintTier(e.before.word())) else {
+            return Ok(());
+        };
+        let evidence = matches!(e.input, Some(Input::Evidence(_)));
+        if !evidence && e.after.word() == e.before.word() {
+            hit(&kept);
+            if matches!(e.input, Some(Input::Hint(_))) {
+                hit(&hints);
+            }
+            prop_assert_eq!(e.after.last_hint_at(), Some(t));
+        }
+        let due = Input::Host(HostAction::Tick(t + e.p.age_threshold));
+        let (due, _) = play(e.before, e.p, e.h, due);
+        prop_assert_eq!(due.reask(), Some(&Reask::Age));
+        let early = Input::Host(HostAction::Tick(t + e.p.age_threshold - 1));
+        let (early, _) = play(e.before, e.p, e.h, early);
+        prop_assert_eq!(&early, e.before);
+        Ok(())
+    });
+    reached("an unmoved word", &kept);
+    reached("an unmoving hint", &hints);
+}
+
+/// Where a step takes a word of the chain tier back to `announced`, the clock
+/// is empty; the tick that follows starts it at its own time, keeps the
+/// pending re-ask, and nothing is due until one threshold after it.
+#[test]
+fn return_empties_clock() {
+    let n = Cell::new(0);
+    each_step(|e| {
+        if e.before.word().chain().is_none() || !HintTier(e.after.word()) {
+            return Ok(());
+        }
+        hit(&n);
+        prop_assert_eq!(e.after.last_hint_at(), None);
+        let tick = |s: &State, now| play(s, e.p, e.h, Input::Host(HostAction::Tick(now))).0;
+        let started = tick(e.after, 90_000);
+        prop_assert_eq!(started.last_hint_at(), Some(90_000));
+        prop_assert_eq!(started.reask(), e.after.reask());
+        let end = 90_000 + e.p.age_threshold;
+        let early = tick(&started, end - 1);
+        prop_assert_eq!(&early, &started);
+        let due = tick(&started, end);
+        prop_assert_eq!(due.reask(), Some(&Reask::Age));
+        Ok(())
+    });
+    reached("a return to announced", &n);
+}
+
+// ---------------------------------------------------------------------------
 // The tracked transaction is never its own competitor
 // ---------------------------------------------------------------------------
 
