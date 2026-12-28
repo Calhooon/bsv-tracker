@@ -170,13 +170,16 @@ fn age_abandon_and_agreeing_hints_follow_the_lean_table() {
     assert_eq!(s.reask(), Some(&Reask::Age));
     step(&mut s, &h, hint(HintStatus::Seen, 72));
     assert_eq!(s.word(), &Word::Seen);
-    step(&mut s, &h, hint(HintStatus::Seen, u64::MAX));
-    step(&mut s, &h, Input::Host(HostAction::SpendAttempt));
-    step(&mut s, &h, Input::Host(HostAction::Tick(u64::MAX)));
-    assert_eq!(s.reask(), Some(&Reask::Spend));
     step(&mut s, &h, hint(HintStatus::Unknown, 0));
-    assert_eq!(s.last_hint_at(), Some(0));
+    assert_eq!(s.last_hint_at(), Some(72));
     assert_eq!(s.hints()[0].status, HintStatus::Unknown);
+    // A deadline past the clock's end is never due.
+    let mut s = State::new(hash(1));
+    step(&mut s, &h, Input::Host(HostAction::Build));
+    step(&mut s, &h, hint(HintStatus::Seen, u64::MAX));
+    step(&mut s, &h, Input::Host(HostAction::Tick(u64::MAX)));
+    assert_eq!(s.last_hint_at(), Some(u64::MAX));
+    assert_eq!(s.reask(), None);
 }
 
 #[test]
@@ -559,17 +562,17 @@ fn a_couriers_mempool_presence_announces_a_built_word_and_writes_no_chain_word()
     assert_eq!(s.word(), &Word::Announced);
     assert_eq!(s.reask(), None);
 
-    // Announced: it agrees, moves nothing and restarts the age clock.
+    // Announced: it agrees, moves nothing and restarts nothing.
     let mut s = State::new(&txid);
     step(&mut s, &h, Input::Host(HostAction::Build));
     step(&mut s, &h, hint(HintStatus::Accepted, 0));
     step(&mut s, &h, present("woc", 30));
     assert_eq!(s.word(), &Word::Announced);
     assert_eq!(s.reask(), None);
-    assert_eq!(s.last_hint_at(), Some(30));
-    step(&mut s, &h, Input::Host(HostAction::Tick(89)));
+    assert_eq!(s.last_hint_at(), Some(0));
+    step(&mut s, &h, Input::Host(HostAction::Tick(59)));
     assert_eq!(s.reask(), None);
-    step(&mut s, &h, Input::Host(HostAction::Tick(90)));
+    step(&mut s, &h, Input::Host(HostAction::Tick(60)));
     assert_eq!(s.reask(), Some(&Reask::Age));
     assert_eq!(s.word(), &Word::Announced);
 

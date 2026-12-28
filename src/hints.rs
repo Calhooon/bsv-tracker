@@ -77,10 +77,9 @@ pub enum HintStatus {
     /// `built` to `announced` as a broadcaster's acceptance does (ruling (2),
     /// bsv-stack-lean docs/RULINGS-2026-10-12.md, 2026-10-20 19:4xZ); it never
     /// writes `seen` or a chain word and touches no evidence. It agrees with an
-    /// `announced` or `seen` word and, as every hint does,
-    /// restarts the age clock, so the age re-ask falls due `age_threshold`
-    /// after the last presence; against any other word it schedules the
-    /// hint's re-ask. [`Verdict::into_hint`] never produces it.
+    /// `announced` or `seen` word and leaves it where it was, so, as every
+    /// hint that moves no word, it does not restart the age clock; against
+    /// any other word it schedules the hint's re-ask. [`Verdict::into_hint`] never produces it.
     MempoolPresent {
         /// The courier that answered the presence (the host's name for it).
         /// Its stored form's field is `courier`.
