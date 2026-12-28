@@ -30,6 +30,11 @@
 //! of tag `7` beside a word other than handed, are read under every version
 //! and dropped by [`State::from_compact`]: an earlier release wrote them.
 //!
+//! A last hint time under version 1 to 3, beside an announced or seen word
+//! whose competitors are one or more and every one marked gone, is read and
+//! emptied by [`State::from_compact`]: an earlier release kept the clock
+//! through a return from a conflict.
+//!
 //! The tracked transaction is never its own competitor. A `conflicted` word
 //! of any version whose list holds the state's own txid, in any case, is
 //! read without it: an earlier release listed it when a node's verdict did.
@@ -128,6 +133,8 @@ impl std::error::Error for CompactError {}
 
 /// The fields of a state, as the codec reads and writes them.
 pub(crate) struct Parts {
+    /// The version the row was written under, 1 to 4.
+    pub version: u8,
     pub txid: TxId,
     /// None is the mined word, backed by the evidence field.
     pub word: Option<Word>,
@@ -288,6 +295,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Parts, CompactError> {
         }
     }
     Ok(Parts {
+        version,
         txid,
         word,
         evidence,

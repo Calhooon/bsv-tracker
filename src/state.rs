@@ -750,7 +750,9 @@ impl State {
     ///
     /// It answers from the state alone and moves nothing. A return from a
     /// conflict empties the clock, so it answers `false` until a tick has
-    /// started the clock and one threshold has passed since.
+    /// started the clock and one threshold has passed since. So does a row
+    /// an earlier release stored after such a return, whose clock
+    /// [`State::from_compact`] empties.
     #[must_use]
     pub fn replacement_allowed(&self, params: &Params, now: Timestamp) -> bool {
         self.age_due(params, now)
@@ -996,6 +998,12 @@ impl State {
     /// `handed`, from a row of any version: an earlier release left them
     /// there, and no step writes them there now.
     ///
+    /// The clock ([`State::last_hint_at`]) of an `announced` or `seen` word
+    /// whose record is not empty and holds nobody standing is emptied, from a
+    /// row of version 1 to 3: the word came back from a conflict, and an
+    /// earlier release kept the clock through that return. The next tick
+    /// starts it.
+    ///
     /// The measured length returns as it was written: a row of version 2 or
     /// later restores [`State::tx_len`], and a version 1 row restores
     /// unmeasured.
@@ -1058,6 +1066,16 @@ impl State {
         }
         if state.word != Word::Handed {
             state.clear_reannounce();
+        }
+        // An earlier release kept the clock through a return from a conflict,
+        // which `recheck_conflict` empties: the record it leaves, not empty
+        // and nobody on it standing, is the mark.
+        if parts.version < 4
+            && state.in_hint_tier()
+            && !state.rivals.is_empty()
+            && !state.rivals.iter().any(Competitor::standing)
+        {
+            state.last_hint_at = None;
         }
         if mined {
             state.suspect = true;
