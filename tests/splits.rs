@@ -78,7 +78,7 @@ fn split_resolved_rechecks_through_the_snapshot() {
     h.insert(&other, 500);
     step(&mut s, &h, chain(split_resolved(99)));
     assert_eq!(s.word(), &Word::Stale);
-    assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 100 }));
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 100 }));
 
     // An unavailable snapshot fails closed: the word and the mark stay.
     let (mut s, mut h) = mined_at(100);

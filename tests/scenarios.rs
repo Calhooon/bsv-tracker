@@ -84,7 +84,7 @@ fn mined_orphaned_remined_broadcaster_latch_under(p: &Params, trail: &mut Vec<St
     );
     assert_eq!(s.word(), &Word::Stale);
     assert!(!s.suspect());
-    assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 100 }));
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 100 }));
     let retained = s.evidence().cloned();
     go(p, trail, &mut s, &h, hint(HintStatus::StaleBlock, 3));
     assert_eq!(s.word(), &Word::Stale);

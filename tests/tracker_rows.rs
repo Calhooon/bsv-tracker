@@ -459,7 +459,7 @@ fn reask(names: &Names, value: &Value) -> Option<Reask> {
                 height: height(payload),
             }),
             (k, payload) if k == "reorg" => Some(Reask::Reorg {
-                fork_height: height(payload),
+                height: height(payload),
             }),
             (k, payload) if k == "proofFailed" => Some(Reask::ProofFailed {
                 height: height(payload),

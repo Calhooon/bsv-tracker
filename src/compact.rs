@@ -455,9 +455,9 @@ impl Writer {
     }
     fn reask(&mut self, reask: &Reask) {
         match reask {
-            Reask::Reorg { fork_height } => {
+            Reask::Reorg { height } => {
                 self.byte(0);
-                self.height(*fork_height);
+                self.height(*height);
             }
             Reask::Fork { height } => {
                 self.byte(1);
@@ -716,7 +716,7 @@ impl Reader<'_> {
     fn reask(&mut self) -> Result<Reask, CompactError> {
         Ok(match self.byte()? {
             0 => Reask::Reorg {
-                fork_height: self.height()?,
+                height: self.height()?,
             },
             1 => Reask::Fork {
                 height: self.height()?,
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn reask_labels_are_the_compact_tag_order() {
         let every = [
-            Reask::Reorg { fork_height: 1 },
+            Reask::Reorg { height: 1 },
             Reask::Fork { height: 1 },
             Reask::Hint(Hint::new("s", HintStatus::Accepted, 0)),
             Reask::ProofFailed { height: 1 },

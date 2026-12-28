@@ -333,7 +333,7 @@ fn stale_with_reorg_state() -> State {
     h.move_root(10, 50);
     step(&mut s, &h, Input::Evidence(Evidence::Chain(reorg(10))));
     assert_eq!(s.word(), &Word::Stale);
-    assert_eq!(s.reask(), Some(&Reask::Reorg { fork_height: 10 }));
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 10 }));
     s
 }
 
@@ -1762,6 +1762,20 @@ fn a_row_of_0_9_0_reads_back_to_its_word() {
         // What it writes now reads back equal.
         assert_eq!(State::from_compact(&s.to_compact()), Ok(s), "{name}");
     }
+}
+
+/// A re-ask `reorg` that 0.9.0 stored after a reorganization from 100 of a
+/// word mined above it holds the fork's height. It is read as it was stored,
+/// and written back in the same place.
+#[test]
+fn a_stored_reorg_reads_the_number_it_holds() {
+    // Word `stale` (`05`); no evidence, not suspect, no hint, no clock; the
+    // re-ask `reorg` (`01 00`) and its height, 100 (`64`).
+    let v2 = format!("{}050000000001006400000000", opening());
+    let s = State::from_compact(&unhex(&version_3_of(&v2))).unwrap();
+    assert_eq!(s.word(), &Word::Stale);
+    assert_eq!(s.reask(), Some(&Reask::Reorg { height: 100 }));
+    assert_eq!(hex(&s.to_compact()), version_4_of(&v2));
 }
 
 /// The rule on load is the same under every version the reader takes: the two

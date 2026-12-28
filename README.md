@@ -400,8 +400,8 @@ header's root at its height in the host's headers. A reorg selects the mined
 words at or above its fork height and an invalidation the words checked
 against its block; each selected word is rechecked against the host's headers,
 a header read and never a fetch. The same root, the word stands and its marks
-clear; a moved root, `Word::Stale` with `Reask::Reorg`; no header, the word
-stands suspect with `Reask::Recheck`. A split marks the mined words at or above its fork height
+clear; a moved root, `Word::Stale` with `Reask::Reorg` at the height the word
+was mined at; no header, the word stands suspect with `Reask::Recheck`. A split marks the mined words at or above its fork height
 suspect and writes no word; a resolved split rechecks them against the host's
 headers. `decode_envelope` returns `UnknownVersion`, `UnknownKind` or
 `UnknownShape` for an envelope it does not know, never a silent tracker input.

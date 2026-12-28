@@ -77,7 +77,7 @@ fn statuses() -> Vec<(HintStatus, &'static str, String)> {
 
 fn reasks() -> Vec<(Reask, &'static str)> {
     vec![
-        (Reask::Reorg { fork_height: 10 }, "reorg"),
+        (Reask::Reorg { height: 10 }, "reorg"),
         (Reask::Fork { height: 10 }, "fork"),
         (Reask::Hint(Hint::new("s", HintStatus::Accepted, 1)), "hint"),
         (Reask::ProofFailed { height: 10 }, "proof_failed"),
