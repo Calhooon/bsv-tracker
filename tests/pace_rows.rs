@@ -1,7 +1,6 @@
-//! `pace::next_act` against the wallet library's shared rows,
-//! `tests/vectors/pace/reoffer_pace_vectors.json`: a copy of
-//! `tests/vectors/reoffer_pace_vectors.json` of Calhooon/bsv-wallet-toolbox-rs
-//! at commit `1b46fc5def3d1b2d377e0a376ccd51956cbf6b61`, pinned by its sha256.
+//! `pace::next_act` against the model's shared rows,
+//! `tests/vectors/pace/reoffer_pace_vectors.json`: a copy, byte for byte, of
+//! the rows bsv-stack-lean holds at `66c54151`, pinned by its sha256.
 // The lint bar binds the library; a test may unwrap, and its fixtures fail loudly
 // (bsv-stack-lean #134).
 #![allow(clippy::pedantic, clippy::unwrap_used, clippy::panic)]
@@ -10,7 +9,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const ROWS: &str = include_str!("vectors/pace/reoffer_pace_vectors.json");
-const SHA256: &str = "7e70b0ee7e7407969b39d818a0511f6e309b64dd7742b7d7ef868b38afefb016";
+const SHA256: &str = "4fa61e93495f935c64eb8488fccbeceace072bccd00f16873951e2bd6f403a0e";
 
 fn file() -> Value {
     serde_json::from_str(ROWS).unwrap()
