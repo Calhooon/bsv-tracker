@@ -42,6 +42,32 @@ fn announced(at: u64) -> State {
     s
 }
 
+/// The competitor's proof at 100, and headers that carry its root.
+fn rival_mined() -> (Proof, TestHeaders) {
+    let p = competitor(2, 100, 3);
+    let mut h = TestHeaders::default();
+    h.insert(&p, 100);
+    (p, h)
+}
+
+/// `Announced` at 1, `Conflicted` by a checked competitor, and that
+/// competitor's block reorganised away under the doors.
+fn returned() -> (State, TestHeaders, String) {
+    let (p, mut h) = rival_mined();
+    let rival = p.txid().to_owned();
+    let mut s = announced(1);
+    step(&mut s, &h, Input::Evidence(Evidence::Competitor(p)));
+    h.move_root(100, 101);
+    s.step(
+        &params().with_doors(true),
+        &h,
+        Input::Evidence(Evidence::Chain(reorg(100))),
+    )
+    .unwrap();
+    assert_eq!(s.word(), &Word::Announced);
+    (s, h, rival)
+}
+
 /// `Tracker.onHint`, `NoUnmovingHintsDelay`: the clock is the time of the
 /// hint that moved the word, and no hint that leaves the word where it was
 /// restarts it, whatever it says and whenever it was heard.
@@ -104,4 +130,31 @@ fn a_hint_on_a_word_it_does_not_move_starts_no_clock() {
     step(&mut s, &h, verdict(rejected()));
     step(&mut s, &h, says("arc", HintStatus::Seen, 6));
     assert_eq!(s.last_hint_at(), None);
+}
+
+/// `Tracker.onTick`: an `announced` word with no clock takes the tick's time
+/// and no re-ask; the pending one stands; a set clock never moves; then `Age`
+/// one threshold on.
+#[test]
+fn a_tick_starts_an_empty_clock_and_schedules_nothing_then() {
+    let (mut s, h, rival) = returned();
+    let gone = Reask::CompetitorGone {
+        competitors: vec![rival],
+    };
+    assert_eq!(s.last_hint_at(), None);
+    step(&mut s, &h, tick(1_000));
+    assert_eq!(s.last_hint_at(), Some(1_000));
+    assert_eq!(s.reask(), Some(&gone));
+    step(&mut s, &h, tick(1_059));
+    assert_eq!(s.last_hint_at(), Some(1_000));
+    assert_eq!(s.reask(), Some(&gone));
+    step(&mut s, &h, tick(1_060));
+    assert_eq!(s.last_hint_at(), Some(1_000));
+    assert_eq!(s.reask(), Some(&Reask::Age));
+    // No clock is started on a word nobody took.
+    let mut built = State::new(hash(1));
+    step(&mut built, &h, host(HostAction::Build));
+    let before = built.clone();
+    step(&mut built, &h, tick(1_000));
+    assert_eq!(built, before);
 }

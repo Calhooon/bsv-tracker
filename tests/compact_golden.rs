@@ -1254,29 +1254,42 @@ fn conflicted_named_by_a_node() {
     );
 }
 
+/// The return's bytes, whose clock is `clock`: a return empties it (`00`);
+/// an earlier release kept the clock of the word before the conflict (`0102`).
+fn returned_bytes(clock: &str) -> String {
+    let hint = ARC_ACCEPTED_AT_2.strip_suffix("0102").unwrap();
+    [
+        &opening(),
+        "02",
+        "0000",
+        hint,
+        clock,
+        &format!("010801{X}"),
+        "00",
+        "01",
+        &entry(X, "01bf01", Some(&x_checked()), "01"),
+        "0102",
+        "00",
+    ]
+    .concat()
+}
+
 /// The return through the door: word `announced` (`02`); the hint kept; the
-/// re-ask `competitor gone` (`01 08`) naming the word's one competitor; the
-/// record kept with its competitor marked gone (`01`), its length and its
-/// proof as they were; the prior word kept (`01 02`).
+/// clock empty; the re-ask `competitor gone` (`01 08`) naming the word's one
+/// competitor; the record kept with its competitor marked gone (`01`), its
+/// length and its proof as they were; the prior word kept (`01 02`). The row
+/// an earlier release stored, its clock at 2, restores as it was written.
 #[test]
 fn returned_with_the_record_marked() {
-    golden(
-        "returned with the record marked",
-        &returned_with_the_record_marked_state(),
-        &[
-            &opening(),
-            "02",
-            "0000",
-            ARC_ACCEPTED_AT_2,
-            &format!("010801{X}"),
-            "00",
-            "01",
-            &entry(X, "01bf01", Some(&x_checked()), "01"),
-            "0102",
-            "00",
-        ]
-        .concat(),
-    );
+    let s = returned_with_the_record_marked_state();
+    assert_eq!(s.last_hint_at(), None);
+    golden("returned with the record marked", &s, &returned_bytes("00"));
+    let stored = State::from_compact(&unhex(&returned_bytes("0102"))).unwrap();
+    assert_eq!(stored.last_hint_at(), Some(2));
+    golden("returned, the clock kept", &stored, &returned_bytes("0102"));
+    assert_eq!(stored.word(), s.word());
+    assert_eq!(stored.reask(), s.reask());
+    assert_eq!(stored.rivals(), s.rivals());
 }
 
 /// #47's refusals, each spelled as bytes beside the golden it departs from.
