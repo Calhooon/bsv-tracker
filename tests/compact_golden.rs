@@ -1285,19 +1285,64 @@ fn returned_bytes(clock: &str) -> String {
 /// The return through the door: word `announced` (`02`); the hint kept; the
 /// clock empty; the re-ask `competitor gone` (`01 08`) naming the word's one
 /// competitor; the record kept with its competitor marked gone (`01`), its
-/// length and its proof as they were; the prior word kept (`01 02`). The row
-/// an earlier release stored, its clock at 2, restores as it was written.
+/// length and its proof as they were; the prior word kept (`01 02`).
 #[test]
 fn returned_with_the_record_marked() {
     let s = returned_with_the_record_marked_state();
     assert_eq!(s.last_hint_at(), None);
     golden("returned with the record marked", &s, &returned_bytes("00"));
-    let stored = State::from_compact(&unhex(&returned_bytes("0102"))).unwrap();
-    assert_eq!(stored.last_hint_at(), Some(2));
-    golden("returned, the clock kept", &stored, &returned_bytes("0102"));
-    assert_eq!(stored.word(), s.word());
-    assert_eq!(stored.reask(), s.reask());
-    assert_eq!(stored.rivals(), s.rivals());
+}
+
+/// The same return as 0.9.0 stored it, its clock at 2 kept through the
+/// conflict: under version 2 and 3 it loads as the return this release makes,
+/// with no clock. So the replacement is refused until a tick has started the
+/// clock and one threshold (60) has passed, and that tick leaves the pending
+/// `competitor gone` where it stands.
+#[test]
+fn a_return_stored_by_an_earlier_release_waits_from_its_first_tick() {
+    let (p, h) = (params(), TestHeaders::default());
+    let tick = |s: &mut State, now| step(s, &h, Input::Host(HostAction::Tick(now)));
+    let returned = returned_with_the_record_marked_state();
+    let old_clock = returned_bytes("0102");
+    // The same row with the word `seen` (`03`), which a later hint left.
+    let seen = old_clock.replacen(&format!("{}02", opening()), &format!("{}03", opening()), 1);
+    assert_ne!(seen, old_clock);
+    for row in [&old_clock, &seen] {
+        for row in [row.clone(), version_3_of(row)] {
+            let mut s = State::from_compact(&unhex(&row)).unwrap();
+            assert!(!s.replacement_allowed(&p, 100), "{row}");
+            assert_eq!(s.last_hint_at(), None, "{row}");
+            assert_eq!(s.reask(), returned.reask(), "{row}");
+            assert_eq!(s.rivals(), returned.rivals(), "{row}");
+            tick(&mut s, 100);
+            assert_eq!(s.last_hint_at(), Some(100), "{row}");
+            assert_eq!(s.reask(), returned.reask(), "{row}");
+            assert!(!s.replacement_allowed(&p, 159), "{row}");
+            // A `seen` that no hint un-said is refused at every moment.
+            let announced = s.word() == &Word::Announced;
+            assert_eq!(s.replacement_allowed(&p, 160), announced, "{row}");
+            tick(&mut s, 159);
+            assert_eq!(s.reask(), returned.reask(), "{row}");
+        }
+    }
+    let loaded = State::from_compact(&unhex(&version_3_of(&old_clock))).unwrap();
+    assert_eq!(loaded, returned);
+}
+
+/// What the rule above leaves alone: a clock beside no record, a clock beside
+/// a competitor that stands, and a version 4 row, whose clock a tick started
+/// after the return.
+#[test]
+fn a_stored_clock_of_no_return_is_kept() {
+    for (name, clock) in [("clock of the last hint", 50), ("age beside conflicted", 1)] {
+        let (.., row) = VERSION_3.into_iter().find(|r| r.0 == name).unwrap();
+        let s = State::from_compact(&unhex(row)).unwrap();
+        assert_eq!(s.last_hint_at(), Some(clock), "{name}");
+    }
+    let started = version_4_of(&returned_bytes("0102"));
+    let s = State::from_compact(&unhex(&started)).unwrap();
+    assert_eq!(s.last_hint_at(), Some(2));
+    assert_eq!(hex(&s.to_compact()), started);
 }
 
 /// #47's refusals, each spelled as bytes beside the golden it departs from.
