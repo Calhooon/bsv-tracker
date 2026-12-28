@@ -176,12 +176,14 @@ fn reorg_announced_nobody_hears_go_server_ts_client_shape_under(
     assert_eq!(s.word(), &Word::Stale);
     go(p, trail, &mut s, &h, hint(HintStatus::Seen, 1_001));
     assert_eq!(s.word(), &Word::Stale);
+    // The scenario's rows 11 and 12: on a `stale` word a spend attempt and a
+    // recheck leave the pending hint's re-ask.
     go(p, trail, &mut s, &h, Input::Host(HostAction::SpendAttempt));
     assert_eq!(s.word(), &Word::Stale);
-    assert_eq!(s.reask(), Some(&Reask::Spend));
+    assert!(matches!(s.reask(), Some(Reask::Hint(_))));
     go(p, trail, &mut s, &h, Input::Evidence(Evidence::Recheck));
     assert_eq!(s.word(), &Word::Stale);
-    assert_eq!(s.reask(), Some(&Reask::Spend));
+    assert!(matches!(s.reask(), Some(Reask::Hint(_))));
 }
 
 #[test]

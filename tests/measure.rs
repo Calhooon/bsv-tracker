@@ -121,7 +121,8 @@ fn reach(name: &str, txid: &str) -> (State, TestHeaders) {
         other => panic!("no such word: {other}"),
     }
     if !matches!(name, "mined" | "stale") {
-        step(&mut s, &h, Input::Host(HostAction::SpendAttempt));
+        // A hint that agrees with no word: its re-ask is pending on each.
+        step(&mut s, &h, hint(HintStatus::Unknown, 1));
     }
     assert!(s.reask().is_some(), "{name}");
     assert_eq!(s.tx_len(), None, "{name}");
