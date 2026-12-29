@@ -36,6 +36,10 @@ The age clock counts from the last hint that moved the word. A state holds one r
 - **A stored `Age` beside a word that is not `announced` or `seen`, and a stored `Reannounce` beside a word that is not `handed`, are dropped as a row is loaded**, whatever its version. A host that keeps the re-ask in a column of its own does the same when it loads (#111).
 - **A host whose own store merges two rows and raises a word by it** empties that word's clock and its `unsaid_at` in the same write, or carries the hints of the row it took the word from; the next tick starts the clock. A host that keeps its own columns adds one for `unsaid_at`, empty by default (#111).
 
+### Fixed
+
+- **The stored form of `Doubts` reads one shape.** A text that gives a positional array where the doubts or a rival is an object is refused, by a message that says so; the reader took one before. No release wrote such a text: every text 0.9.0 wrote still reads, and a host changes nothing. The two files of rows the doubts are tested against are each held to a sha256 (#57).
+
 ## [0.9.0] - 2026-12-26
 
 bsv-rs 0.11, and two answers made one rule each: a merkle node is 64 hex digits (#44), and a hash is one text whatever case it was sent in (#28). A second door behind one switch: a payment the host gave up on and a broadcaster then takes is heard. When to offer a payment again, as one function. The compact form moves to version 3. `serde_json` is required at 1.0.157 or later.
