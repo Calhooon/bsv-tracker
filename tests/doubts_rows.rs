@@ -259,7 +259,8 @@ fn split_cases_oracle() {
     assert_eq!(cursor, 12, "the oracle holds twelve rows");
 }
 
-/// Three golden texts, each read and written back identical.
+/// Three golden texts, each read and written back identical. They are the
+/// texts 0.9.0 wrote: its own copy of this test asserts each one.
 #[test]
 fn stored_form_round_trips() {
     let golden = [
@@ -290,6 +291,8 @@ fn stored_form_round_trips() {
         let read: Doubts = serde_json::from_str(text).expect("the golden text must read");
         assert_eq!(read, value, "{text}");
         assert_eq!(serde_json::to_string(&read).unwrap(), text);
+        let tree: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::from_value::<Doubts>(tree).unwrap(), value);
     }
     // The readers give back what `new` was given.
     let (_, ds) = &golden_parts();
@@ -386,6 +389,73 @@ fn stored_form_refuses() {
             "{why} must be refused: {text}"
         );
     }
+}
+
+/// A positional array in the place of an object is refused, for the doubts and
+/// for a rival wherever one stands: a text names every number it holds. No
+/// release wrote such a text.
+#[test]
+fn stored_form_refuses_positional_arrays() {
+    let refused = [
+        ("the doubts", r#"[[],[],6,null]"#),
+        (
+            "the doubts, every part held",
+            r#"[[{"fork":101,"tip":101}],[["k95",95]],103,{"fork":5,"tip":5}]"#,
+        ),
+        (
+            "a rival",
+            r#"{"rivals":[[101,103]],"splits":[],"tip":6,"gone":null}"#,
+        ),
+        (
+            "the summary",
+            r#"{"rivals":[],"splits":[],"tip":6,"gone":[5,5]}"#,
+        ),
+    ];
+    for (why, text) in refused {
+        let tree: Value = serde_json::from_str(text).unwrap();
+        for read in [serde_json::from_str(text), serde_json::from_value(tree)] {
+            let read: Result<Doubts, _> = read;
+            let error = read.expect_err(why).to_string();
+            assert!(error.contains("never by position"), "{why}: {error}");
+        }
+    }
+    let alone = serde_json::from_str::<Rival>("[101,103]").unwrap_err();
+    assert!(alone.to_string().contains("never by position"), "{alone}");
+}
+
+/// A format that is not text: serde's `is_human_readable` answers false.
+struct Binary<D>(D);
+
+impl<'de, D: serde::Deserializer<'de>> serde::Deserializer<'de> for Binary<D> {
+    type Error = D::Error;
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+    fn deserialize_any<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_any(visitor)
+    }
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+/// A binary format may write a struct by position with no name in it, so a
+/// host that put 0.9.0's `Doubts` through one holds such bytes: they still read.
+#[test]
+fn a_binary_format_still_reads_by_position() {
+    use serde::Deserialize;
+    let mut doubts = serde_json::Deserializer::from_str("[[],[],6,null]");
+    assert_eq!(
+        Doubts::deserialize(Binary(&mut doubts)).unwrap(),
+        Doubts::cold(6)
+    );
+    let mut rival = serde_json::Deserializer::from_str("[101,103]");
+    assert_eq!(
+        Rival::deserialize(Binary(&mut rival)).unwrap(),
+        Rival::new(101, 103)
+    );
 }
 
 /// The count against the named number: more than it is over, as many is

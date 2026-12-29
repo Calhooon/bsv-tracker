@@ -66,6 +66,7 @@ An open split is a pair, `["<key>", <fork height>]`, in list order; `gone` is `n
 
 - all four fields are required, `gone` included: a text without it is refused and never read as "nothing dropped", since forgetting the summary is the permissive direction;
 - a field this reader does not know is refused, in `Doubts` and in a rival; a field's name never changes, and a later minor only adds one;
+- the doubts and each rival are read by their fields' names: a positional array in the place of either object (`[[],[],6,null]`, or `[101,101]` for a rival) is refused. The derived reader of 0.9.0-beta.11 and 0.9.0 took one; no release wrote one, and every text they wrote still reads. A host that puts `Doubts` through a binary serde format, which may write a struct by position, reads its bytes back as before;
 - a split that is not a pair of a text key and a height is refused (a fork height alone, a third part, a key that is not text);
 - one key named twice is refused, in any case: each key is read in lower case, as `raw` and `Doubts::new` read it, so two spellings of one key are one key named twice.
 

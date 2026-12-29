@@ -96,7 +96,8 @@
 //! it is refused and never read as "nothing dropped", since forgetting the
 //! summary is the permissive direction. A field's name never changes, a later
 //! minor only adds a field, and this reader refuses a text holding a field it
-//! does not know. A host that cannot read its stored doubts reports a fault;
+//! does not know. The doubts and each rival are read by their fields' names:
+//! a positional array in the place of either object is refused. A host that cannot read its stored doubts reports a fault;
 //! it does not start cold in silence. The reader checks shape and no
 //! invariant: any value the type holds is a legal start for [`run`]. It
 //! reads each split's key in lower case, as [`raw`] and [`Doubts::new`] do,
@@ -111,7 +112,10 @@
 //! stored field `gone` is printed as `summary=`.
 
 use std::fmt;
+use std::marker::PhantomData;
 
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
@@ -125,8 +129,7 @@ use crate::{
 /// header the host has seen. The Lean's `Rival`.
 ///
 /// `#[non_exhaustive]`: build one with [`Rival::new`].
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[non_exhaustive]
 pub struct Rival {
     /// The height at which the rival forked from the host's chain.
@@ -166,9 +169,27 @@ impl Rival {
 /// [`Doubts::splits`], [`Doubts::tip`] and [`Doubts::gone`]. The lists keep
 /// the Lean's order, so two hosts on one run hold equal values and equal
 /// stored texts. See the [module's page](self) for the stored form.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Doubts {
+    rivals: Vec<Rival>,
+    splits: Vec<(Hash, Height)>,
+    tip: Height,
+    gone: Option<Rival>,
+}
+
+/// [`Rival`] as serde's derive reads it, which takes a positional array too:
+/// read through [`by_name`] alone.
+#[derive(Deserialize)]
+#[serde(rename = "Rival", deny_unknown_fields)]
+struct StoredRival {
+    fork: Height,
+    tip: Height,
+}
+
+/// [`Doubts`] as serde's derive reads it: read through [`by_name`] alone.
+#[derive(Deserialize)]
+#[serde(rename = "Doubts", deny_unknown_fields)]
+struct StoredDoubts {
     rivals: Vec<Rival>,
     // A stored form that names one key twice is refused: the fold holds a key
     // once, and a reader that took either entry would drop the other's height.
@@ -179,6 +200,66 @@ pub struct Doubts {
     // is refused where serde's derive would read an absent option as `None`.
     #[serde(deserialize_with = "required_gone")]
     gone: Option<Rival>,
+}
+
+impl<'de> Deserialize<'de> for Rival {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let StoredRival { fork, tip } = by_name(deserializer, "Rival", &["fork", "tip"])?;
+        Ok(Self { fork, tip })
+    }
+}
+
+impl<'de> Deserialize<'de> for Doubts {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let StoredDoubts {
+            rivals,
+            splits,
+            tip,
+            gone,
+        } = by_name(deserializer, "Doubts", &["rivals", "splits", "tip", "gone"])?;
+        Ok(Self {
+            rivals,
+            splits,
+            tip,
+            gone,
+        })
+    }
+}
+
+/// Reads `T` from an object that names its fields, and refuses a positional
+/// array. A binary format (one that is not human readable) may write a struct
+/// by position with no name in it, and is read as the derive reads it.
+fn by_name<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+    name: &'static str,
+    fields: &'static [&'static str],
+) -> Result<T, D::Error> {
+    struct ByName<T>(&'static str, PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ByName<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "{} as an object that names its fields", self.0)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+            Err(A::Error::custom(format!(
+                "{} is read by its fields' names, never by position",
+                self.0
+            )))
+        }
+    }
+
+    if deserializer.is_human_readable() {
+        deserializer.deserialize_struct(name, fields, ByName(name, PhantomData))
+    } else {
+        T::deserialize(deserializer)
+    }
 }
 
 /// Each split's key in lower case, as [`split_key`] reads a row's key.
@@ -197,7 +278,7 @@ fn distinct_keys<'de, D: Deserializer<'de>>(
     let splits = lower_keys(Vec::<(Hash, Height)>::deserialize(deserializer)?);
     for (i, (key, _)) in splits.iter().enumerate() {
         if splits[..i].iter().any(|(held, _)| held == key) {
-            return Err(serde::de::Error::custom(format!(
+            return Err(D::Error::custom(format!(
                 "the open split key {key} is named twice"
             )));
         }
