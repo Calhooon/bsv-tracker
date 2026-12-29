@@ -22,6 +22,38 @@ use common::*;
 use serde_json::Value;
 
 const ROWS_OF_RECORD: &str = include_str!("vectors/doubts/rows_of_record.json");
+/// The file's sha256: its own counts cannot tell a row deleted with its count
+/// lowered. A change of the file moves this line.
+const ROWS_SHA256: &str = "1287ff6fa1699e673718a27a8e08846991a465f8084ca96af8535f1609c8e2c5";
+const SPLIT_CASES: &str = include_str!("vectors/doubts/split_cases.txt");
+/// The oracle's sha256, held the same way.
+const SPLIT_CASES_SHA256: &str = "1f9c2848c64766654a0b0c1ffad4d3e0b257b2637316ff5710b5784933b26d0b";
+
+/// A vector file's text, held to its sha256 at every reading.
+fn held<'a>(text: &'a str, sha256: &str) -> &'a str {
+    let digest = bsv_rs::primitives::hash::sha256(text.as_bytes());
+    let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(digest, sha256, "a vector file moved");
+    text
+}
+
+fn rows_file() -> Value {
+    serde_json::from_str(held(ROWS_OF_RECORD, ROWS_SHA256)).unwrap()
+}
+
+/// One byte of either file moved is refused by the reading itself.
+#[test]
+fn a_moved_byte_of_either_file_is_refused() {
+    for (text, sha256) in [
+        (ROWS_OF_RECORD, ROWS_SHA256),
+        (SPLIT_CASES, SPLIT_CASES_SHA256),
+    ] {
+        assert_eq!(held(text, sha256), text);
+        let moved = text.replacen('0', "1", 1);
+        assert_ne!(moved, text);
+        assert!(std::panic::catch_unwind(|| held(&moved, sha256).len()).is_err());
+    }
+}
 
 fn height(value: &Value) -> u32 {
     u32::try_from(value.as_u64().expect("a height is a number")).expect("a height fits u32")
@@ -85,7 +117,7 @@ fn row(value: &Value) -> ChainEvent {
 /// The state line of every case, through `Display`.
 #[test]
 fn rows_of_record_states() {
-    let file: Value = serde_json::from_str(ROWS_OF_RECORD).unwrap();
+    let file = rows_file();
     assert_eq!(file["schema"], "bsv-tracker-doubts-rows/2");
     let cases = file["cases"].as_array().unwrap();
     let mut ran = 0;
@@ -159,7 +191,7 @@ fn fold_of(case: &Value) -> Doubts {
 /// rows. The depth reads the headers' tip alone; it asks for no header.
 #[test]
 fn rows_of_record_asks() {
-    let file: Value = serde_json::from_str(ROWS_OF_RECORD).unwrap();
+    let file = rows_file();
     let mut asked = 0;
     for case in file["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -192,8 +224,6 @@ fn rows_of_record_asks() {
     assert_eq!(file["counts"]["asks"], 184);
 }
 
-const SPLIT_CASES: &str = include_str!("vectors/doubts/split_cases.txt");
-
 /// A row of the stack's oracle: `T <height>`, `S <key> <fork> <tip> <tip>`
 /// or `E <key> <fork>`, the key without its `split:` prefix.
 fn oracle_row(fields: &[&str]) -> ChainEvent {
@@ -211,7 +241,9 @@ fn oracle_row(fields: &[&str]) -> ChainEvent {
 /// cold start, every state line byte for byte.
 #[test]
 fn split_cases_oracle() {
-    let mut lines = SPLIT_CASES.lines().filter(|line| !line.starts_with('#'));
+    let mut lines = held(SPLIT_CASES, SPLIT_CASES_SHA256)
+        .lines()
+        .filter(|line| !line.starts_with('#'));
     let mut ds = Doubts::cold(0);
     let mut cursor = 0;
     while let Some(row) = lines.next() {
