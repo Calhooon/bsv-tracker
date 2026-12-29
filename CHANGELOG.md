@@ -2,7 +2,9 @@
 
 ## [Unreleased]
 
-The age clock counts from the last hint that moved the word. A state holds one re-ask, which a step may replace, so not losing one is the host's duty. The compact form moves to version 4. This change is released only together with the host change of Calhooon/bsv-wallet-cli#847.
+## [0.10.0-beta.1] - 2026-12-29
+
+The age clock counts from the last hint that moved the word. A state holds one re-ask, which a step may replace, so not losing one is the host's duty. The compact form moves to version 4. The host change it waited for, Calhooon/bsv-wallet-cli#847, landed on that wallet's `beta` on 2026-12-29.
 
 ### Hosts: what a host changes
 

@@ -1,10 +1,12 @@
 # bsv-tracker
 
-**0.9.0**, a transaction evidence state machine, on **bsv-rs 0.11.2** or later
-within 0.11.
+**0.10.0-beta.1**, a transaction evidence state machine: a prerelease of the
+`beta` line, on **bsv-rs 0.11.2** or later, below 0.13. The stable line is
+`main`, whose release 0.9.0 is on bsv-rs 0.11.2 or later within 0.11.
 
-A host that comes from 0.8.0 or from a 0.9.0 prerelease reads one list:
-"Hosts: what a host changes", under 0.9.0 at the top of `CHANGELOG.md`.
+A host that comes from 0.9.0 reads one list: "Hosts: what a host changes",
+under 0.10.0-beta.1 at the top of `CHANGELOG.md`. A host that comes from 0.8.0
+or from a 0.9.0 prerelease reads the list under 0.9.0 first.
 `NORTH-STAR.md` says who the crate is for; `SECURITY.md` says how to report a
 vulnerability.
 
@@ -19,7 +21,7 @@ without giving this crate a network client or a periodic chain scan.
 
 ```toml
 [dependencies]
-bsv-tracker = "0.9.0"
+bsv-tracker = "=0.10.0-beta.1"
 ```
 
 From 0.10 the crate accepts bsv-rs 0.11.2 or later, below 0.13. It needs Rust
